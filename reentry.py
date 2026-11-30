@@ -9,7 +9,7 @@ then coast + reentry until the vehicle reaches the ground.
 
 Run:
     python reentry.py           nominal case: print results and plot
-    python reentry.py --check   no-drag sanity check of your f()
+    python reentry.py --check   no-drag sanity check of gravity and the state layout in f()
 """
 from __future__ import annotations
 
@@ -50,7 +50,7 @@ class Result:
 
 
 # ---------------------------------------------------------------------------
-# YOUR PART
+# Equations of motion
 # ---------------------------------------------------------------------------
 def f(t: float, state: np.ndarray, params: Params) -> np.ndarray:
     """Equations of motion: return d(state)/dt for state = [r_x, r_y, v_x, v_y].
@@ -60,8 +60,8 @@ def f(t: float, state: np.ndarray, params: Params) -> np.ndarray:
 
     Naming convention in this file:
       state  the full 4-vector
-      r      position vector  = state[:2]   (r_mag = |r|)
-      v      velocity vector  = state[2:]   (speed = |v|)
+      r      position vector  = state[:2]   (rMag = |r|)
+      v      velocity vector  = state[2:]   (vMag = |v|)
     """
     r = state[:2]
     v = state[2:]
@@ -108,6 +108,7 @@ def simulate(params: Params) -> Result:
         events=ground,
         rtol=1e-10,
         atol=1e-6,
+        dense_output=True,
     )
     if sol.status == -1:
         raise RuntimeError(f"Integration failed: {sol.message}")
@@ -123,11 +124,7 @@ def simulate(params: Params) -> Result:
     downrange = (theta - theta[0]) * R_EARTH
     speed = np.hypot(*v)
 
-    # Non-gravitational acceleration = total acceleration from f minus gravity.
-    # With no lift and no thrust after the burn, that is the drag the crew feels.
-    accel = np.array([f(ti, si, params)[2:] for ti, si in zip(t, states.T)]).T
-    grav = -MU * r / r_mag**3
-    peak_g = float(np.max(np.hypot(*(accel - grav))) / G0)
+    peak_g = _peak_g(sol, t, altitude, params)
 
     return Result(
         impacted=sol.status == 1,
@@ -140,6 +137,32 @@ def simulate(params: Params) -> Result:
         downrange=downrange,
         speed=speed,
     )
+
+
+PEAK_G_ALTITUDE = 150e3  # below this, drag can matter [m]
+PEAK_G_STEP = 0.5  # sampling interval for the peak-g search [s]
+
+
+def _peak_g(sol, t: np.ndarray, altitude: np.ndarray, params: Params) -> float:
+    """Max non-gravitational acceleration in g, from the dense solution.
+
+    The solver's own steps can straddle the drag pulse, so the peak is
+    searched on a fixed fine grid over the part of the flight below
+    PEAK_G_ALTITUDE (plus the solver's own points there).
+
+    Non-gravitational acceleration = total acceleration from f minus gravity.
+    With no lift and no thrust after the burn, that is the drag the crew feels.
+    """
+    low = altitude < PEAK_G_ALTITUDE
+    if not low.any():
+        return 0.0
+    t_start = t[low][0]
+    t_grid = np.union1d(np.arange(t_start, t[-1], PEAK_G_STEP), t[low])
+    states = sol.sol(t_grid)
+    accel = np.array([f(ti, si, params)[2:] for ti, si in zip(t_grid, states.T)]).T
+    r = states[:2]
+    grav = -MU * r / np.hypot(*r) ** 3
+    return float(np.max(np.hypot(*(accel - grav))) / G0)
 
 
 def run_check() -> bool:
