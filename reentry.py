@@ -1,0 +1,176 @@
+"""Step 1: deterministic planar reentry of a point-mass vehicle.
+
+Model: 2D Earth-centered frame, state [x, y, vx, vy] in SI units.
+Point-mass gravity, exponential atmosphere, ballistic-coefficient drag.
+No lift, no Earth rotation.
+
+Scenario: circular orbit, instantaneous retrograde deorbit burn,
+then coast + reentry until the vehicle reaches the ground.
+
+Run:
+    python reentry.py           nominal case: print results and plot
+    python reentry.py --check   no-drag sanity check of your f()
+"""
+from __future__ import annotations
+
+import argparse
+import math
+import sys
+from dataclasses import dataclass, field
+
+import numpy as np
+from scipy.integrate import solve_ivp
+
+MU = 3.986004418e14  # Earth gravitational parameter [m^3/s^2]
+R_EARTH = 6371e3  # mean Earth radius [m]
+G0 = 9.80665  # standard gravity, for reporting decelerations in g [m/s^2]
+
+
+@dataclass
+class Params:
+    altitude: float = 400e3  # initial circular orbit altitude [m]
+    dv: float = 100.0  # retrograde deorbit burn magnitude [m/s]
+    beta: float = 300.0  # ballistic coefficient m / (Cd * A) [kg/m^2]
+    rho0: float = 1.225  # sea-level density [kg/m^3]
+    scale_height: float = 7.2e3  # atmosphere scale height H [m]
+    t_max: float = 4 * 3600.0  # give up integrating after this long [s]
+
+
+@dataclass
+class Result:
+    impacted: bool  # True if the run ended at the ground, not at t_max
+    downrange_m: float  # ground arc from burn point to final point [m]
+    flight_time_s: float  # time from burn to end of run [s]
+    peak_g: float  # max non-gravitational acceleration, in g
+    t: np.ndarray = field(repr=False)  # time history [s]
+    states: np.ndarray = field(repr=False)  # shape (4, N): x, y, vx, vy
+    altitude: np.ndarray = field(repr=False)  # altitude history [m]
+    downrange: np.ndarray = field(repr=False)  # downrange history [m]
+    speed: np.ndarray = field(repr=False)  # speed history [m/s]
+
+
+# ---------------------------------------------------------------------------
+# YOUR PART
+# ---------------------------------------------------------------------------
+def f(t: float, y: np.ndarray, params: Params) -> np.ndarray:
+    """Equations of motion: return dy/dt for the state y = [x, y, vx, vy].
+
+    You need, in order:
+      1. altitude h from the position (careful: h is not the y coordinate)
+      2. air density rho(h) from the exponential atmosphere
+         (params.rho0, params.scale_height)
+      3. gravity acceleration vector:  a_grav = -MU * r / |r|^3
+      4. drag acceleration vector, using rho, params.beta and the velocity
+         (it needs both the speed |v| and the direction of v)
+      5. return [vx, vy, ax, ay] as a numpy array
+
+    Test it with:  python reentry.py --check   then   python -m pytest
+    """
+    raise NotImplementedError("Fill in f(t, y, params) in reentry.py: see its docstring.")
+
+
+# ---------------------------------------------------------------------------
+# Scaffold
+# ---------------------------------------------------------------------------
+def initial_state(params: Params) -> np.ndarray:
+    """Circular orbit at +x, moving counterclockwise, after a retrograde burn."""
+    r = R_EARTH + params.altitude
+    v_circ = math.sqrt(MU / r)
+    return np.array([r, 0.0, 0.0, v_circ - params.dv])
+
+
+def simulate(params: Params) -> Result:
+    def rhs(t, y):
+        return f(t, y, params)
+
+    def ground(t, y):
+        return math.hypot(y[0], y[1]) - R_EARTH
+
+    ground.terminal = True
+    ground.direction = -1
+
+    sol = solve_ivp(
+        rhs,
+        (0.0, params.t_max),
+        initial_state(params),
+        method="RK45",
+        events=ground,
+        rtol=1e-10,
+        atol=1e-6,
+    )
+    if sol.status == -1:
+        raise RuntimeError(f"Integration failed: {sol.message}")
+
+    t, states = sol.t, sol.y
+    x, y = states[0], states[1]
+    r = np.hypot(x, y)
+    altitude = r - R_EARTH
+    # Ground arc: unwrapped polar angle swept since the burn, times Earth radius.
+    theta = np.unwrap(np.arctan2(y, x))
+    downrange = (theta - theta[0]) * R_EARTH
+    speed = np.hypot(states[2], states[3])
+
+    # Non-gravitational acceleration = total acceleration from f minus gravity.
+    # With no lift and no thrust after the burn, that is the drag the crew feels.
+    accel = np.array([f(ti, si, params)[2:] for ti, si in zip(t, states.T)]).T
+    grav = -MU * states[:2] / r**3
+    peak_g = float(np.max(np.hypot(*(accel - grav))) / G0)
+
+    return Result(
+        impacted=sol.status == 1,
+        downrange_m=float(downrange[-1]),
+        flight_time_s=float(t[-1]),
+        peak_g=peak_g,
+        t=t,
+        states=states,
+        altitude=altitude,
+        downrange=downrange,
+        speed=speed,
+    )
+
+
+def run_check() -> bool:
+    """No drag, no burn, one orbit: altitude must stay constant."""
+    params = Params(beta=1e30, dv=0.0)
+    params.t_max = 2 * math.pi * math.sqrt((R_EARTH + params.altitude) ** 3 / MU)
+    result = simulate(params)
+    drift = float(np.max(np.abs(result.altitude - params.altitude)))
+    ok = not result.impacted and drift < 1.0
+    print(f"No-drag circular orbit, one period: max altitude drift = {drift:.3g} m")
+    print("PASS" if ok else "FAIL: gravity, altitude or state layout in f() is off")
+    return ok
+
+
+def plot(result: Result) -> None:
+    import matplotlib.pyplot as plt
+
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(11, 4.5))
+    ax1.plot(result.downrange / 1e3, result.altitude / 1e3)
+    ax1.set(xlabel="Downrange [km]", ylabel="Altitude [km]", title="Altitude vs downrange")
+    ax2.plot(result.speed / 1e3, result.altitude / 1e3)
+    ax2.set(xlabel="Speed [km/s]", ylabel="Altitude [km]", title="Altitude vs speed")
+    for ax in (ax1, ax2):
+        ax.grid(True, alpha=0.3)
+    fig.tight_layout()
+    plt.show()
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--check", action="store_true", help="run the no-drag sanity check")
+    args = parser.parse_args(argv)
+
+    if args.check:
+        return 0 if run_check() else 1
+
+    result = simulate(Params())
+    print(f"Impacted:       {result.impacted}")
+    print(f"Downrange:      {result.downrange_m / 1e3:,.0f} km")
+    print(f"Flight time:    {result.flight_time_s / 60:,.1f} min")
+    print(f"Peak decel:     {result.peak_g:.2f} g")
+    plot(result)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
