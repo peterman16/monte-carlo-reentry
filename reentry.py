@@ -52,8 +52,11 @@ class Result:
 # ---------------------------------------------------------------------------
 # YOUR PART
 # ---------------------------------------------------------------------------
-def f(t: float, y: np.ndarray, params: Params) -> np.ndarray:
-    """Equations of motion: return dy/dt for the state y = [x, y, vx, vy].
+def f(t: float, state: np.ndarray, params: Params) -> np.ndarray:
+    """Equations of motion: return d(state)/dt for state = [x, y, vx, vy].
+
+    Naming convention in this file: `state` is the full 4-vector,
+    x and y are only the position coordinates.
 
     You need, in order:
       1. altitude h from the position (careful: h is not the y coordinate)
@@ -66,7 +69,7 @@ def f(t: float, y: np.ndarray, params: Params) -> np.ndarray:
 
     Test it with:  python reentry.py --check   then   python -m pytest
     """
-    raise NotImplementedError("Fill in f(t, y, params) in reentry.py: see its docstring.")
+    raise NotImplementedError("Fill in f(t, state, params) in reentry.py: see its docstring.")
 
 
 # ---------------------------------------------------------------------------
@@ -80,11 +83,11 @@ def initial_state(params: Params) -> np.ndarray:
 
 
 def simulate(params: Params) -> Result:
-    def rhs(t, y):
-        return f(t, y, params)
+    def rhs(t, state):
+        return f(t, state, params)
 
-    def ground(t, y):
-        return math.hypot(y[0], y[1]) - R_EARTH
+    def ground(t, state):
+        return math.hypot(state[0], state[1]) - R_EARTH
 
     ground.terminal = True
     ground.direction = -1
@@ -101,6 +104,7 @@ def simulate(params: Params) -> Result:
     if sol.status == -1:
         raise RuntimeError(f"Integration failed: {sol.message}")
 
+    # SciPy calls the solution history `sol.y`; here it is the state history.
     t, states = sol.t, sol.y
     x, y = states[0], states[1]
     r = np.hypot(x, y)
