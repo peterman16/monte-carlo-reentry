@@ -65,19 +65,16 @@ def f(t: float, state: np.ndarray, params: Params) -> np.ndarray:
     """
     r = state[:2]
     v = state[2:]
-    r_mag = np.linalg.norm(r)
-    speed = np.linalg.norm(v)
+    rMag = np.linalg.norm(r)
+    vMag = np.linalg.norm(v)
 
     # Exponential atmosphere: rho = rho0 * exp(-h / H), with h = |r| - R_EARTH.
-    altitude = r_mag - R_EARTH
+    altitude = rMag - R_EARTH
     rho = params.rho0 * np.exp(-altitude / params.scale_height)
 
     # Point-mass gravity, pointing at Earth's center.
-    a_grav = -MU * r / r_mag**3
-
-    # Drag: magnitude rho |v|^2 / (2 beta), direction -v / |v|.
-    # Multiplied out, one |v| cancels: a_drag = -rho |v| v / (2 beta).
-    a_drag = -rho * speed * v / (2 * params.beta)
+    a_grav = -MU * r / rMag**3
+    a_drag = -rho * vMag * v / (2 * params.beta)
 
     return np.concatenate((v, a_grav + a_drag))
 
