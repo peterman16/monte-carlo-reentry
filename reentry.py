@@ -55,23 +55,31 @@ class Result:
 def f(t: float, state: np.ndarray, params: Params) -> np.ndarray:
     """Equations of motion: return d(state)/dt for state = [r_x, r_y, v_x, v_y].
 
+    Frame: Earth-centered and non-rotating (inertial). The atmosphere is
+    assumed not to rotate either, so the air-relative velocity is just v.
+
     Naming convention in this file:
       state  the full 4-vector
       r      position vector  = state[:2]   (r_mag = |r|)
       v      velocity vector  = state[2:]   (speed = |v|)
-
-    You need, in order:
-      1. altitude h from the position (careful: h is |r| - R_EARTH, not r_y)
-      2. air density rho(h) from the exponential atmosphere
-         (params.rho0, params.scale_height)
-      3. gravity acceleration vector:  a_grav = -MU * r / |r|^3
-      4. drag acceleration vector, using rho, params.beta and the velocity
-         (it needs both the speed |v| and the direction of v)
-      5. return [v_x, v_y, a_x, a_y] as a numpy array
-
-    Test it with:  python reentry.py --check   then   python -m pytest
     """
-    raise NotImplementedError("Fill in f(t, state, params) in reentry.py: see its docstring.")
+    r = state[:2]
+    v = state[2:]
+    r_mag = np.linalg.norm(r)
+    speed = np.linalg.norm(v)
+
+    # Exponential atmosphere: rho = rho0 * exp(-h / H), with h = |r| - R_EARTH.
+    altitude = r_mag - R_EARTH
+    rho = params.rho0 * np.exp(-altitude / params.scale_height)
+
+    # Point-mass gravity, pointing at Earth's center.
+    a_grav = -MU * r / r_mag**3
+
+    # Drag: magnitude rho |v|^2 / (2 beta), direction -v / |v|.
+    # Multiplied out, one |v| cancels: a_drag = -rho |v| v / (2 beta).
+    a_drag = -rho * speed * v / (2 * params.beta)
+
+    return np.concatenate((v, a_grav + a_drag))
 
 
 # ---------------------------------------------------------------------------
