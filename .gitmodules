@@ -1,0 +1,3 @@
+[submodule "docs/gnc-conventions"]
+	path = docs/gnc-conventions
+	url = https://github.com/peterman16/GNC-Naming-Conventions.git
