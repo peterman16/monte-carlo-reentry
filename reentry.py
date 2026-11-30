@@ -1,6 +1,6 @@
 """Step 1: deterministic planar reentry of a point-mass vehicle.
 
-Model: 2D Earth-centered frame, state [x, y, vx, vy] in SI units.
+Model: 2D Earth-centered frame, state [r_x, r_y, v_x, v_y] in SI units.
 Point-mass gravity, exponential atmosphere, ballistic-coefficient drag.
 No lift, no Earth rotation.
 
@@ -43,7 +43,7 @@ class Result:
     flight_time_s: float  # time from burn to end of run [s]
     peak_g: float  # max non-gravitational acceleration, in g
     t: np.ndarray = field(repr=False)  # time history [s]
-    states: np.ndarray = field(repr=False)  # shape (4, N): x, y, vx, vy
+    states: np.ndarray = field(repr=False)  # shape (4, N): r_x, r_y, v_x, v_y
     altitude: np.ndarray = field(repr=False)  # altitude history [m]
     downrange: np.ndarray = field(repr=False)  # downrange history [m]
     speed: np.ndarray = field(repr=False)  # speed history [m/s]
@@ -53,19 +53,21 @@ class Result:
 # YOUR PART
 # ---------------------------------------------------------------------------
 def f(t: float, state: np.ndarray, params: Params) -> np.ndarray:
-    """Equations of motion: return d(state)/dt for state = [x, y, vx, vy].
+    """Equations of motion: return d(state)/dt for state = [r_x, r_y, v_x, v_y].
 
-    Naming convention in this file: `state` is the full 4-vector,
-    x and y are only the position coordinates.
+    Naming convention in this file:
+      state  the full 4-vector
+      r      position vector  = state[:2]   (r_mag = |r|)
+      v      velocity vector  = state[2:]   (speed = |v|)
 
     You need, in order:
-      1. altitude h from the position (careful: h is not the y coordinate)
+      1. altitude h from the position (careful: h is |r| - R_EARTH, not r_y)
       2. air density rho(h) from the exponential atmosphere
          (params.rho0, params.scale_height)
       3. gravity acceleration vector:  a_grav = -MU * r / |r|^3
       4. drag acceleration vector, using rho, params.beta and the velocity
          (it needs both the speed |v| and the direction of v)
-      5. return [vx, vy, ax, ay] as a numpy array
+      5. return [v_x, v_y, a_x, a_y] as a numpy array
 
     Test it with:  python reentry.py --check   then   python -m pytest
     """
@@ -77,9 +79,9 @@ def f(t: float, state: np.ndarray, params: Params) -> np.ndarray:
 # ---------------------------------------------------------------------------
 def initial_state(params: Params) -> np.ndarray:
     """Circular orbit at +x, moving counterclockwise, after a retrograde burn."""
-    r = R_EARTH + params.altitude
-    v_circ = math.sqrt(MU / r)
-    return np.array([r, 0.0, 0.0, v_circ - params.dv])
+    r_mag = R_EARTH + params.altitude
+    v_circ = math.sqrt(MU / r_mag)
+    return np.array([r_mag, 0.0, 0.0, v_circ - params.dv])
 
 
 def simulate(params: Params) -> Result:
@@ -87,7 +89,8 @@ def simulate(params: Params) -> Result:
         return f(t, state, params)
 
     def ground(t, state):
-        return math.hypot(state[0], state[1]) - R_EARTH
+        r = state[:2]
+        return math.hypot(*r) - R_EARTH
 
     ground.terminal = True
     ground.direction = -1
@@ -106,18 +109,19 @@ def simulate(params: Params) -> Result:
 
     # SciPy calls the solution history `sol.y`; here it is the state history.
     t, states = sol.t, sol.y
-    x, y = states[0], states[1]
-    r = np.hypot(x, y)
-    altitude = r - R_EARTH
+    r = states[:2]  # position history, shape (2, N)
+    v = states[2:]  # velocity history, shape (2, N)
+    r_mag = np.hypot(*r)
+    altitude = r_mag - R_EARTH
     # Ground arc: unwrapped polar angle swept since the burn, times Earth radius.
-    theta = np.unwrap(np.arctan2(y, x))
+    theta = np.unwrap(np.arctan2(r[1], r[0]))
     downrange = (theta - theta[0]) * R_EARTH
-    speed = np.hypot(states[2], states[3])
+    speed = np.hypot(*v)
 
     # Non-gravitational acceleration = total acceleration from f minus gravity.
     # With no lift and no thrust after the burn, that is the drag the crew feels.
     accel = np.array([f(ti, si, params)[2:] for ti, si in zip(t, states.T)]).T
-    grav = -MU * states[:2] / r**3
+    grav = -MU * r / r_mag**3
     peak_g = float(np.max(np.hypot(*(accel - grav))) / G0)
 
     return Result(
