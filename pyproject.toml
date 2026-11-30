@@ -1,10 +1,10 @@
-# Naming lint settings from docs/gnc-conventions/lint/pyproject_snippet.toml (gnc-conventions v1.0).
+# Naming lint settings from docs/gnc-conventions/lint/pyproject_snippet.toml (gnc-conventions v1.1).
 # The authoritative check is docs/gnc-conventions/lint/check_names.py.
 
 [tool.pylint.basic]
-variable-rgx = '(?:^_{0,2}[a-z][a-z0-9_]*_{0,2}$|^_$)|(?:^(?:(?:true|est|meas|cmd|ref|err)_)?[a-zA-Z][a-z0-9]*(?:_[a-z][a-z0-9]*)*(?:_(?:[A-Z][a-z0-9]*){1,2}){0,2}(?:__d[A-Z][a-z0-9]*)?(?:_(?:km|kmps|kmps2|km3ps2|deg|degps|arcsec|hr|min|day|ft|kft|g0))?$)'
-argument-rgx = '(?:^_{0,2}[a-z][a-z0-9_]*_{0,2}$|^_$)|(?:^(?:(?:true|est|meas|cmd|ref|err)_)?[a-zA-Z][a-z0-9]*(?:_[a-z][a-z0-9]*)*(?:_(?:[A-Z][a-z0-9]*){1,2}){0,2}(?:__d[A-Z][a-z0-9]*)?(?:_(?:km|kmps|kmps2|km3ps2|deg|degps|arcsec|hr|min|day|ft|kft|g0))?$)'
-attr-rgx = '(?:^_{0,2}[a-z][a-z0-9_]*_{0,2}$|^_$)|(?:^(?:(?:true|est|meas|cmd|ref|err)_)?[a-zA-Z][a-z0-9]*(?:_[a-z][a-z0-9]*)*(?:_(?:[A-Z][a-z0-9]*){1,2}){0,2}(?:__d[A-Z][a-z0-9]*)?(?:_(?:km|kmps|kmps2|km3ps2|deg|degps|arcsec|hr|min|day|ft|kft|g0))?$)'
+variable-rgx = '(?:^_{0,2}[a-z][a-z0-9_]*_{0,2}$|^_$)|(?:^(?:(?:true|est|meas|cmd|ref|err|rng)_)?[a-zA-Z][a-z0-9]*(?:_[a-z][a-z0-9]*)*(?:_(?:[A-Z][a-z0-9]*){1,2}){0,2}(?:__d[A-Z][a-z0-9]*)?(?:_(?:km|kmps|kmps2|km3ps2|deg|degps|arcsec|hr|min|day|ft|kft|g0))?$)'
+argument-rgx = '(?:^_{0,2}[a-z][a-z0-9_]*_{0,2}$|^_$)|(?:^(?:(?:true|est|meas|cmd|ref|err|rng)_)?[a-zA-Z][a-z0-9]*(?:_[a-z][a-z0-9]*)*(?:_(?:[A-Z][a-z0-9]*){1,2}){0,2}(?:__d[A-Z][a-z0-9]*)?(?:_(?:km|kmps|kmps2|km3ps2|deg|degps|arcsec|hr|min|day|ft|kft|g0))?$)'
+attr-rgx = '(?:^_{0,2}[a-z][a-z0-9_]*_{0,2}$|^_$)|(?:^(?:(?:true|est|meas|cmd|ref|err|rng)_)?[a-zA-Z][a-z0-9]*(?:_[a-z][a-z0-9]*)*(?:_(?:[A-Z][a-z0-9]*){1,2}){0,2}(?:__d[A-Z][a-z0-9]*)?(?:_(?:km|kmps|kmps2|km3ps2|deg|degps|arcsec|hr|min|day|ft|kft|g0))?$)'
 function-naming-style = "snake_case"
 class-naming-style = "PascalCase"
 
