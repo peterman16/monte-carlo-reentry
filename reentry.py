@@ -44,9 +44,11 @@ class REENTRY_X:
 @dataclass
 class Params:
     altitude: float = 400e3  # initial circular orbit altitude [m]
-    dvmag_burn: float = 100.0  # retrograde deorbit burn magnitude [m/s]
+    dvmag_burn: float = 100.0  # deorbit burn magnitude [m/s]
+    burn_angle: float = 0.0  # burn tilt from retrograde, + toward radially outward [rad]
     beta: float = 300.0  # ballistic coefficient m / (Cd * A) [kg/m^2]
     rho0: float = 1.225  # sea-level density [kg/m^3]
+    density_factor: float = 1.0  # multiplies rho0: atmospheric density uncertainty [-]
     scale_height: float = 7.2e3  # atmosphere scale height H [m]
     dt_max: float = 4 * 3600.0  # give up integrating this long after the burn [s]
 
@@ -82,7 +84,7 @@ def f(dt_burn: float, x_reentry: np.ndarray, params: Params) -> np.ndarray:
 
     # Exponential atmosphere: rho = rho0 * exp(-h / H), with h = |r| - R_EARTH.
     altitude = rmag_BN - R_EARTH
-    rho = params.rho0 * np.exp(-altitude / params.scale_height)
+    rho = params.density_factor * params.rho0 * np.exp(-altitude / params.scale_height)
 
     # Point-mass gravity, pointing at Earth's center.
     a_grav_N = -MU * r_BN_N / rmag_BN**3
@@ -98,12 +100,17 @@ def f(dt_burn: float, x_reentry: np.ndarray, params: Params) -> np.ndarray:
 # Scaffold
 # ---------------------------------------------------------------------------
 def initial_state(params: Params) -> np.ndarray:
-    """Circular orbit on N's +x axis, moving counterclockwise, after a retrograde burn."""
+    """Circular orbit on N's +x axis, moving counterclockwise, after the deorbit burn.
+
+    At that point radially outward is +x and retrograde is -y. The burn points
+    burn_angle away from retrograde, toward radially outward when positive.
+    """
     rmag_BN = R_EARTH + params.altitude
     vmag_circ = math.sqrt(MU / rmag_BN)
+    u_burn_N = np.array([math.sin(params.burn_angle), -math.cos(params.burn_angle)])
     x_reentry = np.empty(REENTRY_X.SIZE)
     x_reentry[REENTRY_X.r_BN_N] = [rmag_BN, 0.0]
-    x_reentry[REENTRY_X.v_BN_N] = [0.0, vmag_circ - params.dvmag_burn]
+    x_reentry[REENTRY_X.v_BN_N] = np.array([0.0, vmag_circ]) + params.dvmag_burn * u_burn_N
     return x_reentry
 
 

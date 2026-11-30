@@ -5,7 +5,7 @@ import math
 
 import pytest
 
-from reentry import Params, main, simulate
+from reentry import REENTRY_X, Params, main, simulate
 
 MU = 3.986004418e14
 R_EARTH = 6371e3
@@ -68,6 +68,38 @@ def test_denser_vehicle_flies_farther_downrange():
 
     assert light.impacted and dense.impacted
     assert dense.downrange > light.downrange
+
+
+def test_default_burn_angle_and_density_factor_reproduce_nominal():
+    explicit = simulate(Params(burn_angle=0.0, density_factor=1.0))
+    nominal = simulate(Params())
+
+    assert explicit.downrange == nominal.downrange
+    assert explicit.peak_decel_g0 == nominal.peak_decel_g0
+
+
+@pytest.mark.parametrize("burn_angle", [0.0, math.radians(30), math.radians(-45), math.radians(90)])
+def test_burn_angle_tilts_the_burn_toward_radially_outward(burn_angle):
+    # Independent truth: the vehicle starts on N's +x axis moving along +y.
+    # Retrograde is -y and radially outward is +x, so a burn tilted by
+    # burn_angle from retrograde adds dv * (sin(angle), -cos(angle)).
+    altitude, dvmag_burn = 400e3, 100.0
+    vmag_circ = math.sqrt(MU / (R_EARTH + altitude))
+    result = simulate(
+        no_drag(altitude=altitude, dvmag_burn=dvmag_burn, burn_angle=burn_angle, dt_max=1e-3)
+    )
+
+    v_BN_N = result.x_reentry_hist[REENTRY_X.v_BN_N, 0]
+    assert v_BN_N[0] == pytest.approx(dvmag_burn * math.sin(burn_angle), abs=1e-9)
+    assert v_BN_N[1] == pytest.approx(vmag_circ - dvmag_burn * math.cos(burn_angle), abs=1e-9)
+
+
+def test_density_factor_scales_sea_level_density():
+    scaled = simulate(Params(density_factor=2.0))
+    denser_air = simulate(Params(rho0=2 * 1.225))
+
+    assert scaled.downrange == pytest.approx(denser_air.downrange, rel=1e-12)
+    assert scaled.peak_decel_g0 == pytest.approx(denser_air.peak_decel_g0, rel=1e-12)
 
 
 def test_check_command_passes_and_returns_zero():
