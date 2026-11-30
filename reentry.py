@@ -51,6 +51,8 @@ class Params:
     density_factor: float = 1.0  # multiplies rho0: atmospheric density uncertainty [-]
     scale_height: float = 7.2e3  # atmosphere scale height H [m]
     dt_max: float = 4 * 3600.0  # give up integrating this long after the burn [s]
+    rtol: float = 1e-8  # solver relative tolerance [-]
+    atol: float = 1e-3  # solver absolute tolerance, on m and m/s alike [m, m/s]
 
 
 @dataclass
@@ -76,11 +78,15 @@ def f(dt_burn: float, x_reentry: np.ndarray, params: Params) -> np.ndarray:
     assumed not to rotate either, so the air-relative velocity is v_BN_N.
 
     rmag_BN = |r_BN_N|, vmag_BN = |v_BN_N| (CONVENTIONS.md §15 item 2).
+
+    x_reentry may be one state, shape (4,), or many states side by side,
+    shape (4, n). The result has the same shape. The solver passes one state;
+    post-processing passes a whole time history in a single call.
     """
     r_BN_N = x_reentry[REENTRY_X.r_BN_N]
     v_BN_N = x_reentry[REENTRY_X.v_BN_N]
-    rmag_BN = np.linalg.norm(r_BN_N)
-    vmag_BN = np.linalg.norm(v_BN_N)
+    rmag_BN = np.linalg.norm(r_BN_N, axis=0)
+    vmag_BN = np.linalg.norm(v_BN_N, axis=0)
 
     # Exponential atmosphere: rho = rho0 * exp(-h / H), with h = |r| - R_EARTH.
     altitude = rmag_BN - R_EARTH
@@ -90,7 +96,7 @@ def f(dt_burn: float, x_reentry: np.ndarray, params: Params) -> np.ndarray:
     a_grav_N = -MU * r_BN_N / rmag_BN**3
     a_drag_N = -rho * vmag_BN * v_BN_N / (2 * params.beta)
 
-    xdot_reentry = np.empty(REENTRY_X.SIZE)
+    xdot_reentry = np.empty_like(x_reentry)
     xdot_reentry[REENTRY_X.r_BN_N] = v_BN_N
     xdot_reentry[REENTRY_X.v_BN_N] = a_grav_N + a_drag_N
     return xdot_reentry
@@ -131,8 +137,8 @@ def simulate(params: Params) -> Result:
         initial_state(params),
         method="RK45",
         events=ground,
-        rtol=1e-10,
-        atol=1e-6,
+        rtol=params.rtol,
+        atol=params.atol,
         dense_output=True,
     )
     if sol.status == -1:
@@ -180,9 +186,7 @@ def _peak_decel_g0(sol, dt_burn_hist: np.ndarray, altitude_hist: np.ndarray, par
     dt_start = dt_burn_hist[low][0]
     dt_grid = np.union1d(np.arange(dt_start, dt_burn_hist[-1], PEAK_DECEL_DT), dt_burn_hist[low])
     x_reentry_grid = sol.sol(dt_grid)
-    a_total_N = np.array(
-        [f(dt, x_reentry, params)[REENTRY_X.v_BN_N] for dt, x_reentry in zip(dt_grid, x_reentry_grid.T)]
-    ).T
+    a_total_N = f(dt_grid, x_reentry_grid, params)[REENTRY_X.v_BN_N]
     r_grid_BN_N = x_reentry_grid[REENTRY_X.r_BN_N]
     a_grav_N = -MU * r_grid_BN_N / np.hypot(*r_grid_BN_N) ** 3
     return float(np.max(np.hypot(*(a_total_N - a_grav_N))) / G0)

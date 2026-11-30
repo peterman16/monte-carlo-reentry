@@ -3,9 +3,10 @@ simulate(params) and main(argv) (the --check entry point).
 """
 import math
 
+import numpy as np
 import pytest
 
-from reentry import REENTRY_X, Params, main, simulate
+from reentry import REENTRY_X, Params, f, main, simulate
 
 MU = 3.986004418e14
 R_EARTH = 6371e3
@@ -46,8 +47,20 @@ def test_retrograde_burn_lowers_perigee_to_vis_viva_prediction_without_drag():
 
     result = simulate(no_drag(altitude=altitude, dvmag_burn=dvmag_burn, dt_max=dt_half_period * 1.01))
 
+    # Measure perigee from the integrated orbit (its energy and eccentricity at
+    # the last sample), not from the lowest sample, which depends on step size.
+    r_BN_N = result.x_reentry_hist[REENTRY_X.r_BN_N, -1]
+    v_BN_N = result.x_reentry_hist[REENTRY_X.v_BN_N, -1]
+    rmag_BN, vmag_BN = np.linalg.norm(r_BN_N), np.linalg.norm(v_BN_N)
+    a_sim = 1 / (2 / rmag_BN - vmag_BN**2 / MU)
+    h_sim = r_BN_N[0] * v_BN_N[1] - r_BN_N[1] * v_BN_N[0]  # angular momentum per unit mass
+    e_sim = math.sqrt(1 - h_sim**2 / (MU * a_sim))
+    rmag_peri_sim = a_sim * (1 - e_sim)
+
     assert not result.impacted
-    assert result.altitude_hist.min() == pytest.approx(rmag_peri - R_EARTH, abs=5.0)
+    assert rmag_peri_sim - R_EARTH == pytest.approx(rmag_peri - R_EARTH, abs=5.0)
+    # And the trajectory really did pass close to it.
+    assert result.altitude_hist.min() == pytest.approx(rmag_peri - R_EARTH, abs=50.0)
 
 
 def test_nominal_reentry_hits_the_ground_with_plausible_numbers():
@@ -100,6 +113,36 @@ def test_density_factor_scales_sea_level_density():
 
     assert scaled.downrange == pytest.approx(denser_air.downrange, rel=1e-12)
     assert scaled.peak_decel_g0 == pytest.approx(denser_air.peak_decel_g0, rel=1e-12)
+
+
+def test_f_accepts_many_states_at_once():
+    # Calling f on a (4, n) array must equal calling it on each column.
+    x_reentry_many = np.array(
+        [
+            [6771e3, 6500e3, 0.0],
+            [0.0, 1200e3, 6450e3],
+            [0.0, -500.0, -7600.0],
+            [7570.0, 7400.0, 300.0],
+        ]
+    )
+    params = Params()
+
+    together = f(0.0, x_reentry_many, params)
+    one_by_one = np.column_stack([f(0.0, column, params) for column in x_reentry_many.T])
+
+    assert together.shape == (4, 3)
+    np.testing.assert_allclose(together, one_by_one, rtol=1e-14)
+
+
+def test_default_tolerances_match_tight_tolerances():
+    # The default solver settings are looser for speed; they must still
+    # agree with a very tight solution far below the Monte Carlo spread.
+    default = simulate(Params())
+    tight = simulate(Params(rtol=1e-11, atol=1e-7))
+
+    assert default.downrange == pytest.approx(tight.downrange, abs=10.0)  # m
+    assert default.dt_flight == pytest.approx(tight.dt_flight, abs=0.1)  # s
+    assert default.peak_decel_g0 == pytest.approx(tight.peak_decel_g0, abs=1e-3)
 
 
 def test_check_command_passes_and_returns_zero():
