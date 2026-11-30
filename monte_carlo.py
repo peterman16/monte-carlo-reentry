@@ -15,6 +15,7 @@ import argparse
 import csv
 import math
 import sys
+import time
 from dataclasses import asdict, dataclass, fields
 from typing import Callable
 
@@ -38,6 +39,7 @@ P_HIGH = 99.865  # upper percentile reported, the +3 sigma equivalent [%]
 # YOUR PART
 # ---------------------------------------------------------------------------
 def sample_params(rng: np.random.Generator) -> Params:
+
     """Draw one random set of inputs and return it as a Params.
 
     Start from the nominal Params() and disperse these four, independently:
@@ -53,7 +55,16 @@ def sample_params(rng: np.random.Generator) -> Params:
 
     Test it with:  python -m pytest test_monte_carlo.py
     """
-    raise NotImplementedError("Fill in sample_params(rng) in monte_carlo.py: see its docstring.")
+    
+    nominal = Params()
+
+    rng_dvmag_burn = rng.normal(nominal.dvmag_burn, SIGMA_DVMAG_BURN)
+    rng_burn_angle = rng.normal(nominal.burn_angle, SIGMA_BURN_ANGLE)
+    rng_beta = rng.lognormal(np.log(nominal.beta), SIGMA_LN_BETA)
+    rng_density_factor = rng.lognormal(np.log(nominal.density_factor), SIGMA_LN_DENSITY_FACTOR)
+
+    return Params(dvmag_burn=rng_dvmag_burn, burn_angle=rng_burn_angle, beta=rng_beta, density_factor=rng_density_factor)
+
 
 
 # ---------------------------------------------------------------------------
@@ -208,10 +219,13 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     downrange_nominal = simulate(Params()).downrange
+    dt_wall_start = time.perf_counter()
     records = run_batch(args.n, args.seed)
+    dt_wall_batch = time.perf_counter() - dt_wall_start
     summary = summarize(records)
 
     print_summary(summary, downrange_nominal)
+    print(f"Batch runtime: {dt_wall_batch:.1f} s ({dt_wall_batch / args.n * 1e3:.1f} ms per run)")
     write_csv(records, args.csv)
     print(f"Wrote {len(records)} runs to {args.csv}")
     if not args.no_plot:
