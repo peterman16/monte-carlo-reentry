@@ -1,14 +1,19 @@
-"""Step 1: deterministic planar reentry of a point-mass vehicle.
+"""Deterministic 3D reentry of a point-mass vehicle over a rotating Earth.
 
-Model: Earth-centered inertial frame N (GCRF), restricted to its x-y plane.
-State layout REENTRY_X: r_BN_N, v_BN_N (2 components each), SI units.
-Point-mass gravity, exponential atmosphere, ballistic-coefficient drag.
-No lift, no Earth rotation.
+Model:
+  * Integrated in N (GCRF, inertial), state layout REENTRY_X: r_BN_N, v_BN_N.
+  * Point-mass gravity on a spherical Earth, exponential atmosphere,
+    ballistic-coefficient drag, no lift.
+  * The atmosphere rotates with the Earth (frame E = ITRF), so drag acts on the
+    air-relative velocity v_BE_N__dE = v_BN_N - w_EN_N x r_BN_N.
+  * Earth orientation comes from adapters/earth_orientation.py (astropy).
+  * Kernel time is t_tt, seconds past J2000.0 TT; the boundary takes an
+    astropy Time (Params.epoch_burn).
 
-Scenario: circular orbit, instantaneous retrograde deorbit burn,
-then coast + reentry until the vehicle reaches the ground.
+Scenario: circular orbit, instantaneous deorbit burn at argument of latitude
+arglat_burn, then coast + reentry until the vehicle reaches the ground.
 
-Names follow gnc-conventions v1.0 (docs/gnc-conventions/CONVENTIONS.md).
+Names follow gnc-conventions v1.1 (docs/gnc-conventions/CONVENTIONS.md).
 
 Run:
     python reentry.py           nominal case: print results and plot
@@ -22,7 +27,10 @@ import sys
 from dataclasses import dataclass, field
 
 import numpy as np
+from astropy.time import Time
 from scipy.integrate import solve_ivp
+
+from adapters.earth_orientation import C_EN_at, earth_orientation, t_tt_from_time
 
 MU = 3.986004418e14  # Earth gravitational parameter [m^3/s^2]
 R_EARTH = 6371e3  # mean Earth radius [m]
@@ -30,26 +38,39 @@ G0 = 9.80665  # standard gravity, for reporting decelerations in g0 [m/s^2]
 
 
 class REENTRY_X:
-    """Planar reentry state, 4 elements, in N's x-y plane, SI units.
+    """Reentry state, 6 elements, SI units.
 
     r_BN_N  position of the vehicle (B) relative to Earth's center, in N [m]
     v_BN_N  inertial velocity of B relative to Earth's center, in N [m/s]
     """
 
-    r_BN_N = slice(0, 2)
-    v_BN_N = slice(2, 4)
-    SIZE = 4
+    r_BN_N = slice(0, 3)
+    v_BN_N = slice(3, 6)
+    SIZE = 6
+
+
+def _default_epoch_burn() -> Time:
+    return Time("2026-12-02 00:00:00", scale="utc")
 
 
 @dataclass
 class Params:
+    epoch_burn: Time = field(default_factory=_default_epoch_burn)  # nominal burn instant
+    dt_burn_offset: float = 0.0  # burn timing error: burn happens this long after epoch_burn [s]
     altitude: float = 400e3  # initial circular orbit altitude [m]
+    i: float = math.radians(51.6)  # orbit inclination to N's equator [rad]
+    # raan and arglat_burn are solved by tools/target_impact.py so the nominal
+    # impact lands at Point Nemo (48.8767 S, 123.3933 W) for the default epoch_burn.
+    raan: float = math.radians(71.399900)  # right ascension of ascending node, in N [rad]
+    arglat_burn: float = math.radians(91.037075)  # argument of latitude at the nominal burn [rad]
     dvmag_burn: float = 100.0  # deorbit burn magnitude [m/s]
     burn_angle: float = 0.0  # burn tilt from retrograde, + toward radially outward [rad]
+    burn_angle_oop: float = 0.0  # burn tilt from retrograde, + toward the orbit normal [rad]
     beta: float = 300.0  # ballistic coefficient m / (Cd * A) [kg/m^2]
     rho0: float = 1.225  # sea-level density [kg/m^3]
     density_factor: float = 1.0  # multiplies rho0: atmospheric density uncertainty [-]
     scale_height: float = 7.2e3  # atmosphere scale height H [m]
+    earth_rotation: bool = True  # False: Earth and atmosphere fixed in N (regression case)
     dt_max: float = 4 * 3600.0  # give up integrating this long after the burn [s]
     rtol: float = 1e-8  # solver relative tolerance [-]
     atol: float = 1e-3  # solver absolute tolerance, on m and m/s alike [m, m/s]
@@ -58,35 +79,47 @@ class Params:
 @dataclass
 class Result:
     impacted: bool  # True if the run ended at the ground, not at dt_max
-    downrange: float  # ground arc from burn point to final point [m]
+    downrange: float  # Earth-fixed ground arc from burn point to final point [m]
     dt_flight: float  # time from burn to end of run [s]
     peak_decel_g0: float  # max non-gravitational acceleration [g0]
-    dt_burn_hist: np.ndarray = field(repr=False)  # time since burn [s]
+    lat_impact: float  # geocentric latitude of the final point [rad]
+    lon_impact: float  # longitude of the final point, east positive [rad]
+    azimuth_impact: float  # ground-track heading arriving at the final point, from north toward east [rad]
+    r_impact_BE_E: np.ndarray = field(repr=False)  # final position in E [m]
+    t_tt_hist: np.ndarray = field(repr=False)  # [s past J2000 TT]
     x_reentry_hist: np.ndarray = field(repr=False)  # shape (REENTRY_X.SIZE, n)
     altitude_hist: np.ndarray = field(repr=False)  # [m]
     downrange_hist: np.ndarray = field(repr=False)  # [m]
-    vmag_hist_BN: np.ndarray = field(repr=False)  # speed [m/s]
+    vmag_hist_BN: np.ndarray = field(repr=False)  # inertial speed [m/s]
+    lat_hist: np.ndarray = field(repr=False)  # geocentric latitude [rad]
+    lon_hist: np.ndarray = field(repr=False)  # longitude [rad]
 
 
 # ---------------------------------------------------------------------------
 # Equations of motion
 # ---------------------------------------------------------------------------
-def f(dt_burn: float, x_reentry: np.ndarray, params: Params) -> np.ndarray:
+def _cross(w: np.ndarray, r: np.ndarray) -> np.ndarray:
+    """w x r for a 3-vector w and r of shape (3,) or (3, n).
+
+    Written out by component: np.cross is general but slow for small arrays,
+    and this sits inside f, which the solver calls ~600 times per run.
+    """
+    return np.array([w[1] * r[2] - w[2] * r[1], w[2] * r[0] - w[0] * r[2], w[0] * r[1] - w[1] * r[0]])
+
+
+def f(t_tt: float, x_reentry: np.ndarray, params: Params, w_EN_N: np.ndarray) -> np.ndarray:
     """Equations of motion: return d(x_reentry)/dt in the REENTRY_X layout.
 
-    Frame: N, Earth-centered and non-rotating (inertial). The atmosphere is
-    assumed not to rotate either, so the air-relative velocity is v_BN_N.
+    Frame: N, inertial. w_EN_N is Earth's angular velocity in N (zero when
+    Earth rotation is off). The atmosphere moves with the Earth, so drag uses
+    the velocity relative to Earth: v_BE_N__dE = v_BN_N - w_EN_N x r_BN_N.
 
-    rmag_BN = |r_BN_N|, vmag_BN = |v_BN_N| (CONVENTIONS.md §15 item 2).
-
-    x_reentry may be one state, shape (4,), or many states side by side,
-    shape (4, n). The result has the same shape. The solver passes one state;
-    post-processing passes a whole time history in a single call.
+    x_reentry may be one state, shape (6,), or many states side by side,
+    shape (6, n). The result has the same shape.
     """
     r_BN_N = x_reentry[REENTRY_X.r_BN_N]
     v_BN_N = x_reentry[REENTRY_X.v_BN_N]
     rmag_BN = np.linalg.norm(r_BN_N, axis=0)
-    vmag_BN = np.linalg.norm(v_BN_N, axis=0)
 
     # Exponential atmosphere: rho = rho0 * exp(-h / H), with h = |r| - R_EARTH.
     altitude = rmag_BN - R_EARTH
@@ -94,7 +127,11 @@ def f(dt_burn: float, x_reentry: np.ndarray, params: Params) -> np.ndarray:
 
     # Point-mass gravity, pointing at Earth's center.
     a_grav_N = -MU * r_BN_N / rmag_BN**3
-    a_drag_N = -rho * vmag_BN * v_BN_N / (2 * params.beta)
+
+    # Drag acts against the velocity relative to the co-rotating air.
+    v_BE_N__dE = v_BN_N - _cross(w_EN_N, r_BN_N)
+    vmag_BE__dE = np.linalg.norm(v_BE_N__dE, axis=0)
+    a_drag_N = -rho * vmag_BE__dE * v_BE_N__dE / (2 * params.beta)
 
     xdot_reentry = np.empty_like(x_reentry)
     xdot_reentry[REENTRY_X.r_BN_N] = v_BN_N
@@ -105,35 +142,67 @@ def f(dt_burn: float, x_reentry: np.ndarray, params: Params) -> np.ndarray:
 # ---------------------------------------------------------------------------
 # Scaffold
 # ---------------------------------------------------------------------------
-def initial_state(params: Params) -> np.ndarray:
-    """Circular orbit on N's +x axis, moving counterclockwise, after the deorbit burn.
+def orbit_axes_N(params: Params, arglat: float) -> np.ndarray:
+    """C_HN for the circular orbit at argument of latitude arglat.
 
-    At that point radially outward is +x and retrograde is -y. The burn points
-    burn_angle away from retrograde, toward radially outward when positive.
+    Rows are the H (RIC) axes expressed in N: radial, in-track, orbit normal.
+    """
+    c_raan, s_raan = math.cos(params.raan), math.sin(params.raan)
+    c_i, s_i = math.cos(params.i), math.sin(params.i)
+    c_u, s_u = math.cos(arglat), math.sin(arglat)
+    u_radial_N = [c_raan * c_u - s_raan * s_u * c_i, s_raan * c_u + c_raan * s_u * c_i, s_u * s_i]
+    u_intrack_N = [-c_raan * s_u - s_raan * c_u * c_i, -s_raan * s_u + c_raan * c_u * c_i, c_u * s_i]
+    u_normal_N = [s_raan * s_i, -c_raan * s_i, c_i]
+    return np.array([u_radial_N, u_intrack_N, u_normal_N])
+
+
+def initial_state(params: Params) -> np.ndarray:
+    """State in N just after the deorbit burn.
+
+    A late burn (dt_burn_offset > 0) happens further along the orbit. The burn
+    points away from retrograde by burn_angle toward radially outward and by
+    burn_angle_oop toward the orbit normal (directions in H).
     """
     rmag_BN = R_EARTH + params.altitude
     vmag_circ = math.sqrt(MU / rmag_BN)
-    u_burn_N = np.array([math.sin(params.burn_angle), -math.cos(params.burn_angle)])
+    arglat = params.arglat_burn + vmag_circ / rmag_BN * params.dt_burn_offset
+    C_HN = orbit_axes_N(params, arglat)
+
+    a, b = params.burn_angle, params.burn_angle_oop
+    u_burn_H = np.array([math.sin(a) * math.cos(b), -math.cos(a) * math.cos(b), math.sin(b)])
+    u_burn_N = C_HN.T @ u_burn_H
+
     x_reentry = np.empty(REENTRY_X.SIZE)
-    x_reentry[REENTRY_X.r_BN_N] = [rmag_BN, 0.0]
-    x_reentry[REENTRY_X.v_BN_N] = np.array([0.0, vmag_circ]) + params.dvmag_burn * u_burn_N
+    x_reentry[REENTRY_X.r_BN_N] = rmag_BN * C_HN[0]
+    x_reentry[REENTRY_X.v_BN_N] = vmag_circ * C_HN[1] + params.dvmag_burn * u_burn_N
     return x_reentry
 
 
-def simulate(params: Params) -> Result:
-    def rhs(dt_burn, x_reentry):
-        return f(dt_burn, x_reentry, params)
+def _earth_at_burn(params: Params) -> tuple[float, np.ndarray, np.ndarray]:
+    """t_tt of the burn, C_EN at the burn, and w_EN_N for the flight."""
+    C_epoch_EN, w_EN_N = earth_orientation(params.epoch_burn)
+    t_tt_burn = t_tt_from_time(params.epoch_burn) + params.dt_burn_offset
+    if not params.earth_rotation:
+        return t_tt_burn, C_epoch_EN, np.zeros(3)
+    return t_tt_burn, C_EN_at(C_epoch_EN, params.dt_burn_offset), w_EN_N
 
-    def ground(dt_burn, x_reentry):
+
+def simulate(params: Params) -> Result:
+    t_tt_burn, C_burn_EN, w_EN_N = _earth_at_burn(params)
+
+    def rhs(t_tt, x_reentry):
+        return f(t_tt, x_reentry, params, w_EN_N)
+
+    def ground(t_tt, x_reentry):
         r_BN_N = x_reentry[REENTRY_X.r_BN_N]
-        return math.hypot(*r_BN_N) - R_EARTH
+        return math.sqrt(r_BN_N @ r_BN_N) - R_EARTH
 
     ground.terminal = True
     ground.direction = -1
 
     sol = solve_ivp(
         rhs,
-        (0.0, params.dt_max),
+        (t_tt_burn, t_tt_burn + params.dt_max),
         initial_state(params),
         method="RK45",
         events=ground,
@@ -144,33 +213,78 @@ def simulate(params: Params) -> Result:
     if sol.status == -1:
         raise RuntimeError(f"Integration failed: {sol.message}")
 
-    # SciPy names the time history `sol.t` and the state history `sol.y`.
-    dt_burn_hist, x_reentry_hist = sol.t, sol.y
+    # Histories on the solver's own steps plus a fixed HIST_DT grid (dense output),
+    # so ground-track quantities such as downrange don't depend on step size.
+    t_tt_hist = np.union1d(sol.t, np.arange(sol.t[0], sol.t[-1], HIST_DT))
+    x_reentry_hist = sol.sol(t_tt_hist)
+    x_reentry_hist[:, 0], x_reentry_hist[:, -1] = sol.y[:, 0], sol.y[:, -1]
+    dt_burn_hist = t_tt_hist - t_tt_burn
     r_hist_BN_N = x_reentry_hist[REENTRY_X.r_BN_N]
     v_hist_BN_N = x_reentry_hist[REENTRY_X.v_BN_N]
-    altitude_hist = np.hypot(*r_hist_BN_N) - R_EARTH
-    # Ground arc: unwrapped polar angle swept since the burn, times Earth radius.
-    theta_hist = np.unwrap(np.arctan2(r_hist_BN_N[1], r_hist_BN_N[0]))
-    downrange_hist = (theta_hist - theta_hist[0]) * R_EARTH
+    altitude_hist = np.linalg.norm(r_hist_BN_N, axis=0) - R_EARTH
+
+    # Ground track in E. With rotation off, E stays where it was at the burn.
+    if params.earth_rotation:
+        C_hist_EN = C_EN_at(C_burn_EN, dt_burn_hist)  # (n, 3, 3)
+    else:
+        C_hist_EN = np.broadcast_to(C_burn_EN, (len(t_tt_hist), 3, 3))
+    r_hist_BE_E = np.einsum("nij,jn->in", C_hist_EN, r_hist_BN_N)
+    u_hist_BE_E = r_hist_BE_E / np.linalg.norm(r_hist_BE_E, axis=0)
+    lat_hist = np.arcsin(u_hist_BE_E[2])
+    lon_hist = np.arctan2(u_hist_BE_E[1], u_hist_BE_E[0])
+
+    # Downrange: Earth-fixed ground arc, summed step by step so it can exceed half the globe.
+    sin_step = np.linalg.norm(np.cross(u_hist_BE_E[:, :-1], u_hist_BE_E[:, 1:], axis=0), axis=0)
+    cos_step = np.sum(u_hist_BE_E[:, :-1] * u_hist_BE_E[:, 1:], axis=0)
+    downrange_hist = R_EARTH * np.concatenate(([0.0], np.cumsum(np.arctan2(sin_step, cos_step))))
 
     return Result(
         impacted=sol.status == 1,
         downrange=float(downrange_hist[-1]),
         dt_flight=float(dt_burn_hist[-1]),
-        peak_decel_g0=_peak_decel_g0(sol, dt_burn_hist, altitude_hist, params),
-        dt_burn_hist=dt_burn_hist,
+        peak_decel_g0=_peak_decel_g0(sol, t_tt_hist, altitude_hist, params, w_EN_N),
+        lat_impact=float(lat_hist[-1]),
+        lon_impact=float(lon_hist[-1]),
+        azimuth_impact=_arrival_azimuth(u_hist_BE_E, altitude_hist),
+        r_impact_BE_E=r_hist_BE_E[:, -1],
+        t_tt_hist=t_tt_hist,
         x_reentry_hist=x_reentry_hist,
         altitude_hist=altitude_hist,
         downrange_hist=downrange_hist,
-        vmag_hist_BN=np.hypot(*v_hist_BN_N),
+        vmag_hist_BN=np.linalg.norm(v_hist_BN_N, axis=0),
+        lat_hist=lat_hist,
+        lon_hist=lon_hist,
     )
 
 
+AZIMUTH_ALTITUDE = 80e3  # ground-track heading is measured from this altitude to the impact [m]
+
+
+def _arrival_azimuth(u_hist_BE_E: np.ndarray, altitude_hist: np.ndarray) -> float:
+    """Ground-track heading arriving at the final point, from north toward east [rad].
+
+    Taken along the great circle from the ground point under the AZIMUTH_ALTITUDE
+    crossing to the final point. The velocity at the ground is no use for this:
+    the capsule falls almost vertically, and its tiny leftover horizontal
+    velocity has been turned around by Earth's rotation.
+    """
+    below = np.flatnonzero(altitude_hist < AZIMUTH_ALTITUDE)
+    k_from = below[0] if below.size else 0
+    u_end_E, u_from_E = u_hist_BE_E[:, -1], u_hist_BE_E[:, k_from]
+    lat, lon = math.asin(u_end_E[2]), math.atan2(u_end_E[1], u_end_E[0])
+    u_east_E = np.array([-math.sin(lon), math.cos(lon), 0.0])
+    u_north_E = np.array([-math.sin(lat) * math.cos(lon), -math.sin(lat) * math.sin(lon), math.cos(lat)])
+    # Bearing from the final point back toward where the track came from, reversed.
+    bearing_back = math.atan2(u_from_E @ u_east_E, u_from_E @ u_north_E)
+    return math.remainder(bearing_back + math.pi, 2 * math.pi)
+
+
+HIST_DT = 5.0  # spacing of the fixed grid added to the result histories [s]
 PEAK_DECEL_ALTITUDE = 150e3  # below this, drag can matter [m]
 PEAK_DECEL_DT = 0.5  # sampling interval for the peak-deceleration search [s]
 
 
-def _peak_decel_g0(sol, dt_burn_hist: np.ndarray, altitude_hist: np.ndarray, params: Params) -> float:
+def _peak_decel_g0(sol, t_tt_hist, altitude_hist, params: Params, w_EN_N) -> float:
     """Max non-gravitational acceleration in g0, from the dense solution.
 
     The solver's own steps can straddle the drag pulse, so the peak is
@@ -183,13 +297,13 @@ def _peak_decel_g0(sol, dt_burn_hist: np.ndarray, altitude_hist: np.ndarray, par
     low = altitude_hist < PEAK_DECEL_ALTITUDE
     if not low.any():
         return 0.0
-    dt_start = dt_burn_hist[low][0]
-    dt_grid = np.union1d(np.arange(dt_start, dt_burn_hist[-1], PEAK_DECEL_DT), dt_burn_hist[low])
-    x_reentry_grid = sol.sol(dt_grid)
-    a_total_N = f(dt_grid, x_reentry_grid, params)[REENTRY_X.v_BN_N]
+    t_tt_start = t_tt_hist[low][0]
+    t_tt_grid = np.union1d(np.arange(t_tt_start, t_tt_hist[-1], PEAK_DECEL_DT), t_tt_hist[low])
+    x_reentry_grid = sol.sol(t_tt_grid)
+    a_total_N = f(t_tt_grid, x_reentry_grid, params, w_EN_N)[REENTRY_X.v_BN_N]
     r_grid_BN_N = x_reentry_grid[REENTRY_X.r_BN_N]
-    a_grav_N = -MU * r_grid_BN_N / np.hypot(*r_grid_BN_N) ** 3
-    return float(np.max(np.hypot(*(a_total_N - a_grav_N))) / G0)
+    a_grav_N = -MU * r_grid_BN_N / np.linalg.norm(r_grid_BN_N, axis=0) ** 3
+    return float(np.max(np.linalg.norm(a_total_N - a_grav_N, axis=0)) / G0)
 
 
 def run_check() -> bool:
@@ -207,12 +321,20 @@ def run_check() -> bool:
 def plot(result: Result) -> None:
     import matplotlib.pyplot as plt
 
-    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(11, 4.5))
+    dt_burn_hist = result.t_tt_hist - result.t_tt_hist[0]
+    fig, (ax0, ax1, ax2) = plt.subplots(1, 3, figsize=(16, 4.5))
+    lon_deg = np.degrees(result.lon_hist)
+    # Break the line where the track wraps across +-180 deg longitude.
+    lon_deg = np.where(np.abs(np.diff(lon_deg, prepend=lon_deg[0])) > 180, np.nan, lon_deg)
+    ax0.plot(lon_deg, np.degrees(result.lat_hist))
+    ax0.plot(np.degrees(result.lon_impact), np.degrees(result.lat_impact), "rx", markersize=10)
+    ax0.set(xlim=(-180, 180), ylim=(-90, 90), xlabel="Longitude [deg]", ylabel="Latitude [deg]",
+            title=f"Ground track ({dt_burn_hist[-1] / 60:.0f} min)")
     ax1.plot(result.downrange_hist / 1e3, result.altitude_hist / 1e3)
     ax1.set(xlabel="Downrange [km]", ylabel="Altitude [km]", title="Altitude vs downrange")
     ax2.plot(result.vmag_hist_BN / 1e3, result.altitude_hist / 1e3)
-    ax2.set(xlabel="Speed [km/s]", ylabel="Altitude [km]", title="Altitude vs speed")
-    for ax in (ax1, ax2):
+    ax2.set(xlabel="Inertial speed [km/s]", ylabel="Altitude [km]", title="Altitude vs speed")
+    for ax in (ax0, ax1, ax2):
         ax.grid(True, alpha=0.3)
     fig.tight_layout()
     plt.show()
@@ -228,6 +350,8 @@ def main(argv: list[str] | None = None) -> int:
 
     result = simulate(Params())
     print(f"Impacted:       {result.impacted}")
+    print(f"Impact point:   {math.degrees(result.lat_impact):+.3f} deg lat, "
+          f"{math.degrees(result.lon_impact):+.3f} deg lon")
     print(f"Downrange:      {result.downrange / 1e3:,.0f} km")
     print(f"Flight time:    {result.dt_flight / 60:,.1f} min")
     print(f"Peak decel:     {result.peak_decel_g0:.2f} g0")

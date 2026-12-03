@@ -1,6 +1,6 @@
 # Monte Carlo Sim
 
-Learning project: a planar ballistic reentry simulation (`reentry.py`) and a Monte Carlo dispersion harness on top of it, working toward FAA 14 CFR Part 450 style risk analysis.
+Learning project: a 3D ballistic reentry simulation over a rotating Earth (`reentry.py`) and a Monte Carlo dispersion harness on top of it (`monte_carlo.py`), working toward FAA 14 CFR Part 450 style risk analysis. Future work is in `ROADMAP.md`.
 
 ## GNC conventions
 
@@ -13,9 +13,11 @@ For anything the rules above don't cover, read `docs/gnc-conventions/CONVENTIONS
 ### Project-specific additions
 
 - Vehicle nadir frame (`Rnad`): not used in this project.
-- Additional registered frames: none. The planar model uses the x-y plane of `N`; 2-element `r_BN_N` / `v_BN_N` are the in-plane components.
-- Library adapters live in: none yet (no rotation or time libraries are used).
+- Additional registered frames: none. The state is `r_BN_N` / `v_BN_N` in N (GCRF); the burn is defined in `H` (RIC); impact footprints use `Ls` (ENU at the nominal impact).
+- `E` is the real ITRF: `C_EN` comes from astropy at the burn epoch, then E rotates about its own z axis during flight (pinned against astropy by an adapter test).
+- Library adapters live in: `adapters/` (`earth_orientation.py`: astropy time and frames). IERS data: astropy's bundled tables only, no downloads.
+- Time: the boundary takes an astropy `Time` (`Params.epoch_burn`); the kernel uses `t_tt`. `dt_*` names are durations.
 - Magnitudes follow CONVENTIONS.md §15 open item 2: `rmag_BN`, `vmag_BN`, `dvmag_burn`.
-- Quantities with no registered token use plain SI snake_case: `altitude`, `rho`, `beta`, `downrange`, `density_factor`, `burn_angle`. Candidates to register upstream.
-- Simulation time is a duration since the deorbit burn, `dt_burn` (no epoch yet; switch to `t_tt` when Earth rotation needs one).
+- Quantities with no registered token use plain SI snake_case (list in `ROADMAP.md`, Conventions). Candidates to register upstream.
 - Check names with: `python docs/gnc-conventions/lint/check_names.py .`
+- Retarget the nominal impact with: `python tools/target_impact.py --lat <deg> --lon <deg>`
