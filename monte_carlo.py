@@ -3,9 +3,14 @@
 Each run draws one random set of uncertain inputs with sample_params(rng),
 flies it with reentry.simulate, and records the inputs and outcomes.
 
+Step 3 adds the 97% containment region and, with a population grid, the
+14 CFR Part 450 risk numbers (risk.py).
+
 Run:
     python monte_carlo.py                  1000 runs, seed 42, plots
     python monte_carlo.py --n 200 --seed 7 --no-plot
+    python monte_carlo.py --population data/gpw_v4_population_count_rev11_2020_15_min.asc
+    python monte_carlo.py --target -25 134 --population ...   aim the nominal somewhere else
 
 Names follow gnc-conventions v1.1 (docs/gnc-conventions/CONVENTIONS.md).
 """
@@ -16,12 +21,18 @@ import csv
 import math
 import sys
 import time
-from dataclasses import asdict, dataclass, fields
+from dataclasses import asdict, dataclass, fields, replace
+from functools import partial
 from typing import Callable
 
 import numpy as np
 
-from reentry import R_EARTH, Params, Result, simulate
+import risk
+from geo import along_cross_from_ls, lat_lon_from_ls, ls_from_along_cross, ls_offsets, plot_coastlines
+from population import load_gpw_asc
+from reentry import Params, Result, simulate
+from risk import P_CONTAINMENT
+from targeting import MISS_TOLERANCE, target_params
 
 # ---------------------------------------------------------------------------
 # Dispersions: one sigma of each uncertain input (SI units)
@@ -35,16 +46,15 @@ SIGMA_LN_DENSITY_FACTOR = 0.2  # density multiplier, lognormal: sigma of ln(fact
 
 P_LOW = 0.135  # lower percentile reported, the -3 sigma equivalent [%]
 P_HIGH = 99.865  # upper percentile reported, the +3 sigma equivalent [%]
-P_CONTAINMENT = 0.97  # containment probability for the impact ellipse, 14 CFR 450.101(f) [-]
 
 
 # ---------------------------------------------------------------------------
 # Sampling
 # ---------------------------------------------------------------------------
-def sample_params(rng: np.random.Generator) -> Params:
+def sample_params(rng: np.random.Generator, nominal: Params | None = None) -> Params:
     """Draw one random set of inputs and return it as a Params.
 
-    Start from the nominal Params() and disperse these six, independently:
+    Start from nominal (default Params()) and disperse these six, independently:
 
       dvmag_burn      normal, mean = nominal, sigma = SIGMA_DVMAG_BURN
       burn_angle      normal, mean = nominal, sigma = SIGMA_BURN_ANGLE (radians)
@@ -55,7 +65,7 @@ def sample_params(rng: np.random.Generator) -> Params:
 
     Draw only from `rng` (never np.random.* directly), so a seed reproduces a batch.
     """
-    nominal = Params()
+    nominal = Params() if nominal is None else nominal
 
     rng_dvmag_burn = rng.normal(nominal.dvmag_burn, SIGMA_DVMAG_BURN)
     rng_burn_angle = rng.normal(nominal.burn_angle, SIGMA_BURN_ANGLE)
@@ -64,7 +74,8 @@ def sample_params(rng: np.random.Generator) -> Params:
     rng_burn_angle_oop = rng.normal(nominal.burn_angle_oop, SIGMA_BURN_ANGLE_OOP)
     rng_dt_burn_offset = rng.normal(nominal.dt_burn_offset, SIGMA_DT_BURN_OFFSET)
 
-    return Params(
+    return replace(
+        nominal,
         dvmag_burn=rng_dvmag_burn,
         burn_angle=rng_burn_angle,
         beta=rng_beta,
@@ -143,26 +154,22 @@ Sampler = Callable[[np.random.Generator], Params]
 def footprint_offsets(r_impact_BE_E: np.ndarray, nominal: Result) -> tuple[float, float, float, float]:
     """East, north, along-track and cross-track ground offsets of an impact from nominal.
 
-    Azimuthal equidistant about the nominal impact: the offset's length is the
-    great-circle distance and its direction is the bearing seen from nominal.
+    Azimuthal equidistant about the nominal impact (geo.ls_offsets), then turned
+    to the nominal arrival heading.
     """
-    lat0, lon0 = nominal.lat_impact, nominal.lon_impact
-    u_up_E = np.array([math.cos(lat0) * math.cos(lon0), math.cos(lat0) * math.sin(lon0), math.sin(lat0)])
-    u_east_E = np.array([-math.sin(lon0), math.cos(lon0), 0.0])
-    u_north_E = np.cross(u_up_E, u_east_E)
-    C_LsE = np.array([u_east_E, u_north_E, u_up_E])  # rows: Ls axes (east, north, up) in E
-
-    u_impact_Ls = C_LsE @ (r_impact_BE_E / np.linalg.norm(r_impact_BE_E))
-    distance = R_EARTH * math.atan2(math.hypot(u_impact_Ls[0], u_impact_Ls[1]), u_impact_Ls[2])
-    bearing = math.atan2(u_impact_Ls[0], u_impact_Ls[1])  # from north toward east
-    east, north = distance * math.sin(bearing), distance * math.cos(bearing)
-    heading_rel = bearing - nominal.azimuth_impact
-    return east, north, distance * math.cos(heading_rel), distance * math.sin(heading_rel)
+    lat = math.asin(r_impact_BE_E[2] / np.linalg.norm(r_impact_BE_E))
+    lon = math.atan2(r_impact_BE_E[1], r_impact_BE_E[0])
+    east, north = ls_offsets(lat, lon, nominal.lat_impact, nominal.lon_impact)
+    along_track, cross_track = along_cross_from_ls(east, north, nominal.azimuth_impact)
+    return float(east), float(north), float(along_track), float(cross_track)
 
 
-def run_batch(n: int, seed: int, sampler: Sampler = sample_params) -> list[Record]:
-    """Fly n runs with inputs drawn by sampler from one seeded generator."""
-    nominal = simulate(Params())
+def run_batch(n: int, seed: int, sampler: Sampler = sample_params, nominal_params: Params | None = None) -> list[Record]:
+    """Fly n runs with inputs drawn by sampler from one seeded generator.
+
+    Footprint offsets are measured from the impact of nominal_params (default Params()).
+    """
+    nominal = simulate(Params() if nominal_params is None else nominal_params)
     rng = np.random.default_rng(seed)
     records = []
     for _ in range(n):
@@ -265,36 +272,85 @@ def running_stats(values: np.ndarray, n_points: int = 200) -> tuple[np.ndarray, 
     return k_eval, mean_k, p_high_k
 
 
-def plot(records: list[Record], summary: Summary) -> None:
+def impacts_from_records(records: list[Record], nominal: Result) -> risk.Impacts:
+    """The impact points of the runs that reached the ground, for risk.py."""
+    impacted = [r for r in records if r.impacted]
+    return risk.Impacts(
+        lat=np.array([r.lat_impact for r in impacted]),
+        lon=np.array([r.lon_impact for r in impacted]),
+        east=np.array([r.east for r in impacted]),
+        north=np.array([r.north for r in impacted]),
+        lat_nominal=nominal.lat_impact,
+        lon_nominal=nominal.lon_impact,
+        azimuth_nominal=nominal.azimuth_impact,
+    )
+
+
+def footprint_lat_lon(along, cross, nominal: Result):
+    """Latitude and longitude [rad] of along/cross-track offsets [m] from the nominal impact."""
+    east, north = ls_from_along_cross(along, cross, nominal.azimuth_impact)
+    return lat_lon_from_ls(east, north, nominal.lat_impact, nominal.lon_impact)
+
+
+def plot(records: list[Record], summary: Summary, region: risk.ContainmentRegion, nominal: Result,
+         report: risk.RiskReport | None = None) -> None:
     import matplotlib.pyplot as plt
 
     impacted = [r for r in records if r.impacted]
-    along_km = np.array([r.along_track for r in impacted]) / 1e3
-    cross_km = np.array([r.cross_track for r in impacted]) / 1e3
     ell = summary.containment
-
-    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(13, 5))
-
-    ax1.scatter(cross_km, along_km, s=4, alpha=0.5)
     theta = np.linspace(0, 2 * math.pi, 200)
     a_axis, c_axis = ell.semi_major * np.cos(theta), ell.semi_minor * np.sin(theta)
     along_ell = ell.center_along + a_axis * math.cos(ell.angle) - c_axis * math.sin(ell.angle)
     cross_ell = ell.center_cross + a_axis * math.sin(ell.angle) + c_axis * math.cos(ell.angle)
-    ax1.plot(cross_ell / 1e3, along_ell / 1e3, "k--", linewidth=1,
-             label=f"{ell.p_nominal:.0%} ellipse ({ell.p_empirical:.1%} of runs inside)")
-    ax1.plot(0, 0, "rx", markersize=10, label="nominal impact")
-    ax1.set(xlabel="Cross-track [km] (+ right of track)", ylabel="Along-track [km]",
-            title=f"Impact footprint ({summary.n_impacted} runs)")
-    ax1.legend(loc="lower right")
+    label_ellipse = f"{ell.p_nominal:.0%} ellipse ({ell.p_empirical:.1%} of runs inside)"
+    label_region = f"{region.p:.0%} region ({region.p_samples:.1%} of runs inside)"
 
-    k_eval, mean_k, p_high_k = running_stats(along_km)
-    ax2.plot(k_eval, mean_k, label="running mean")
-    ax2.plot(k_eval, p_high_k, label=f"running {P_HIGH}th percentile")
-    ax2.set_xscale("log")
-    ax2.set(xlabel="Number of runs", ylabel="Along-track offset [km]", title="Convergence")
-    ax2.legend()
+    fig, (ax1, ax2, ax3) = plt.subplots(1, 3, figsize=(18, 5.5))
 
-    for ax in (ax1, ax2):
+    # Impact footprint on the map: longitude/latitude with coastlines.
+    lat_deg = np.degrees([r.lat_impact for r in impacted])
+    lon_deg = np.degrees([r.lon_impact for r in impacted])
+    track_lon_deg = np.degrees(nominal.lon_hist)
+    track_lon_deg = np.where(np.abs(np.diff(track_lon_deg, prepend=track_lon_deg[0])) > 180, np.nan, track_lon_deg)
+    ax1.plot(track_lon_deg, np.degrees(nominal.lat_hist), color="tab:gray", linewidth=0.8, label="nominal ground track")
+    ax1.scatter(lon_deg, lat_deg, s=3, alpha=0.5, label="impacts")
+    lat_ell, lon_ell = footprint_lat_lon(along_ell, cross_ell, nominal)
+    ax1.plot(np.degrees(lon_ell), np.degrees(lat_ell), "k--", linewidth=1, label=label_ellipse)
+    along_mesh, cross_mesh = np.meshgrid(region.along_grid, region.cross_grid, indexing="ij")
+    lat_region, lon_region = footprint_lat_lon(along_mesh, cross_mesh, nominal)
+    ax1.contour(np.degrees(lon_region), np.degrees(lat_region), region.density_grid, levels=[region.threshold],
+                colors="tab:red", linewidths=1.2)
+    ax1.plot([], [], color="tab:red", label=label_region)
+    ax1.plot(np.degrees(nominal.lon_impact), np.degrees(nominal.lat_impact), "rx", markersize=10, label="nominal impact")
+    if report is not None and report.top_cells:
+        ax1.scatter(np.degrees([c.lon for c in report.top_cells]), np.degrees([c.lat for c in report.top_cells]),
+                    s=30, marker="s", facecolors="none", edgecolors="k", label="top population cells")
+    pad_deg = 10.0
+    ax1.set(xlim=(lon_deg.min() - pad_deg, lon_deg.max() + pad_deg),
+            ylim=(lat_deg.min() - pad_deg, lat_deg.max() + pad_deg),
+            xlabel="Longitude [deg]", ylabel="Latitude [deg]",
+            title=f"Impact footprint ({summary.n_impacted} runs)", aspect="equal")
+    plot_coastlines(ax1)
+    ax1.legend(loc="lower right", fontsize=8)
+
+    # The same footprint in along/cross-track km, where its thin curved shape is visible.
+    ax2.scatter([r.cross_track / 1e3 for r in impacted], [r.along_track / 1e3 for r in impacted], s=4, alpha=0.5)
+    ax2.plot(cross_ell / 1e3, along_ell / 1e3, "k--", linewidth=1, label=label_ellipse)
+    ax2.contour(region.cross_grid / 1e3, region.along_grid / 1e3, region.density_grid, levels=[region.threshold],
+                colors="tab:red", linewidths=1.2)
+    ax2.plot([], [], color="tab:red", label=label_region)
+    ax2.plot(0, 0, "rx", markersize=10, label="nominal impact")
+    ax2.set(xlabel="Cross-track [km] (+ right of track)", ylabel="Along-track [km]", title="Footprint shape")
+    ax2.legend(loc="lower right", fontsize=8)
+
+    k_eval, mean_k, p_high_k = running_stats(np.array([r.along_track for r in impacted]) / 1e3)
+    ax3.plot(k_eval, mean_k, label="running mean")
+    ax3.plot(k_eval, p_high_k, label=f"running {P_HIGH}th percentile")
+    ax3.set_xscale("log")
+    ax3.set(xlabel="Number of runs", ylabel="Along-track offset [km]", title="Convergence")
+    ax3.legend()
+
+    for ax in (ax1, ax2, ax3):
         ax.grid(True, alpha=0.3)
     fig.tight_layout()
     plt.show()
@@ -316,27 +372,81 @@ def print_summary(summary: Summary) -> None:
     )
 
 
+def print_part450(region: risk.ContainmentRegion, ellipse: Ellipse, report: risk.RiskReport | None,
+                  population_label: str | None) -> None:
+    """The Part 450 table: each value, its limit, and the verdict."""
+    print("\nPart 450: intact vehicle, everyone unsheltered")
+    area_ellipse = math.pi * ellipse.semi_major * ellipse.semi_minor
+    print(f"  {region.p:.0%} containment region (kernel density), 450.101(f): {region.area / 1e6:,.0f} km^2 "
+          f"(ellipse {area_ellipse / 1e6:,.0f} km^2); holds {region.p_samples:.1%} of runs, "
+          f"needs {region.p:.0%}  {risk.verdict(region.p, region.p_samples).value}")
+    if report is None:
+        print("  No population grid given (--population PATH): skipping the casualty numbers.")
+        return
+
+    print(f"  Population: {population_label}; A_c = {report.casualty_area:.2f} m^2")
+    expected_casualties, expected_casualties_se = report.expected_casualties, report.expected_casualties_se
+    collective = risk.verdict(expected_casualties, risk.LIMIT_EXPECTED_CASUALTIES, expected_casualties_se)
+    print(f"  Collective E_c, sample average  {expected_casualties:9.2e} +- {expected_casualties_se:8.2e}  "
+          f"limit {risk.LIMIT_EXPECTED_CASUALTIES:.0e}  {collective.value}")
+    print(f"  Collective E_c, gridded         {report.gridded.expected_casualties:9.2e}  (same samples, binned per cell)")
+    print(f"  Collective E_c, kernel density  {report.kde.expected_casualties:9.2e}  (smoothed)")
+    kde = report.kde
+    where = (f"at {math.degrees(kde.lat_max):+.2f}, {math.degrees(kde.lon_max):+.2f} deg"
+             if not math.isnan(kde.lat_max) else "(nobody within reach)")
+    individual = risk.verdict(kde.p_casualty_max, risk.LIMIT_P_CASUALTY)
+    print(f"  Max individual P_c              {kde.p_casualty_max:9.2e}  {where}  "
+          f"limit {risk.LIMIT_P_CASUALTY:.0e}  {individual.value}")
+    if report.top_cells:
+        print("  Population cells, largest gridded E_c first (450.135(c)):")
+        print(f"    {'lat':>7s} {'lon':>8s} {'people':>10s} {'P(impact)':>10s} {'E_c grid':>9s} {'E_c kde':>9s} {'P_c':>9s}")
+        for cell in report.top_cells:
+            print(f"    {math.degrees(cell.lat):+7.2f} {math.degrees(cell.lon):+8.2f} {cell.people:10,.0f} "
+                  f"{cell.p_impact:10.4f} {cell.expected_casualties:9.2e} {cell.expected_casualties_kde:9.2e} "
+                  f"{cell.p_casualty:9.2e}")
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--n", type=int, default=1000, help="number of runs (default 1000)")
     parser.add_argument("--seed", type=int, default=42, help="random seed (default 42)")
     parser.add_argument("--csv", default="mc_results.csv", help="where to write every run")
+    parser.add_argument("--target", type=float, nargs=2, metavar=("LAT", "LON"),
+                        help="retarget the nominal impact to this latitude/longitude [deg]")
+    parser.add_argument("--population", help="population-count grid, ESRI ASCII (.asc), e.g. GPW v4.11")
     parser.add_argument("--no-plot", action="store_true", help="skip the plots")
     args = parser.parse_args(argv)
 
-    nominal = simulate(Params())
+    nominal_params = Params()
+    if args.target is not None:
+        nominal_params, miss = target_params(math.radians(args.target[0]), math.radians(args.target[1]))
+        if miss > MISS_TOLERANCE:
+            print(f"Could not reach the target: closest nominal impact misses by {miss / 1e3:,.1f} km")
+            return 1
+    nominal = simulate(nominal_params)
     print(f"Nominal impact: {math.degrees(nominal.lat_impact):+.3f} deg lat, {math.degrees(nominal.lon_impact):+.3f} deg lon")
+
     dt_wall_start = time.perf_counter()
-    records = run_batch(args.n, args.seed)
+    records = run_batch(args.n, args.seed, partial(sample_params, nominal=nominal_params), nominal_params)
     dt_wall_batch = time.perf_counter() - dt_wall_start
     summary = summarize(records)
+    impacts = impacts_from_records(records, nominal)
+    kde = risk.impact_kde(impacts.east, impacts.north)
+    region = risk.containment_region(kde, impacts.azimuth_nominal, P_CONTAINMENT)
 
     print_summary(summary)
     print(f"Batch runtime: {dt_wall_batch:.1f} s ({dt_wall_batch / args.n * 1e3:.1f} ms per run)")
+
+    report = None
+    if args.population:
+        grid = load_gpw_asc(args.population)
+        report = risk.assess_risk(impacts, kde, grid, risk.intact_casualty_area())
+    print_part450(region, summary.containment, report, args.population)
+
     write_csv(records, args.csv)
     print(f"Wrote {len(records)} runs to {args.csv}")
     if not args.no_plot:
-        plot(records, summary)
+        plot(records, summary, region, nominal, report)
     return 0
 
 

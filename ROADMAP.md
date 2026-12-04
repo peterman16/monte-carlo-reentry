@@ -5,19 +5,25 @@ Ideas collected while building the project. Rough priority within each section, 
 ## Done
 
 - **3D state** (`REENTRY_X`: 6 elements in N) and **Earth rotation** (co-rotating atmosphere; real GCRF→ITRF orientation from astropy at the burn epoch; impacts as latitude/longitude; burn timing dispersion). Nominal impact targeted at Point Nemo with `tools/target_impact.py`.
+- **Step 3, footprint to Part 450 risk** (`risk.py`, `population.py`, `geo.py`, `targeting.py`): intact vehicle, A_c = (√A_vehicle + √A_person)² with everyone unsheltered; collective E_c three ways (sample average with standard error, gridded, kernel density); individual P_c per population cell from a kernel density of the impacts; 97% highest-density containment region (leave-one-out threshold, so it holds 97% of new impacts); top population cells (§450.135(c)); coastlines (Natural Earth 1:110m); `--target` to aim the nominal elsewhere; population from a GPW v4.11 ASCII grid or synthetic.
 
-## Step 3: footprint to Part 450 risk (tabled 2026-12-02)
+## Step 3b: failure modes (next)
 
-Decisions already made, to pick up from:
+- Reasonably foreseeable failure modes (e.g. burn cut short, attitude failure during the burn, early breakup), each with a probability and its own dispersions.
+- Conditional E_c per failure mode against 1×10⁻³ (§450.101(c), §450.135(b)), and total E_c as the probability-weighted sum.
+- Sheltering: people in buildings and vehicles, with reduced casualty areas and casualty probabilities (§450.135 vulnerability).
+- Fragments: breakup into a debris list, each fragment with its own β and casualty area (model fidelity item 9).
 
-- One intact vehicle reaching the ground (fragments later, item 9 below).
-- Synthetic population profile first; real population grids need lat/lon impacts, which now exist.
-- E_c computed two ways as a cross-check: the Monte Carlo average of (population density at impact) × casualty area, and a gridded P(impact in cell) × density × A_c (which also gives the top-ten population centers §450.135(c) asks for).
-- Casualty area A_c = (√A_vehicle + √A_person)², A_person = 0.36 m², A_vehicle = 5 m², as named constants; everyone unsheltered for now.
-- Outputs: collective E_c against 1×10⁻⁴ (§450.101(b)(1)(i)) and the 97% containment region (§450.101(f)). Failure modes with conditional E_c (§450.101(c), §450.135(b)) as step 3b.
-- Individual risk (1×10⁻⁶ per reentry, §450.101(b)(2)) was waiting on 3D, which is now done.
-- **Coastlines on the footprint and ground-track plots** (definitely part of step 3).
-- **Empirical containment region**: the normal-approximation 97% ellipse holds only ~95% of the actual impacts, because the footprint is a thin curved arc rather than a normal blob. Step 3 should report the region from the samples themselves.
+## Part 450 items left out of step 3
+
+| Item | Limit | Notes |
+|---|---|---|
+| Neighboring operations personnel | E_c 2×10⁻⁴, P_c 1×10⁻⁵ (§450.101(b)(1)(ii), (b)(2)(ii)) | Needs a list of who is where |
+| Aircraft hazard areas | P(impact) 1×10⁻⁶ (§450.101(b)(3)) | Needs debris and air-traffic data |
+| Ships and vessels | §450.135 vulnerability | Ship hazard areas; footprint is mostly ocean |
+| Critical assets | 1×10⁻³, critical payload 1×10⁻⁴ (§450.101(b)(4)) | |
+| Toxic release, far-field blast | §450.101(b) hazards | Not relevant to an inert intact vehicle |
+| Risk-estimate uncertainty | | Importance sampling of the populated tail (see Monte Carlo method) when E_c's standard error is too large |
 
 ## Model fidelity
 
@@ -30,7 +36,6 @@ Decisions already made, to pick up from:
 | 7 | Lift / bank angle | Guided capsules and lifting bodies | Non-ballistic vehicles |
 | 8 | Finite burn | Burn duration, thrust and pointing over time | Realistic deorbit burn errors |
 | 9 | Breakup and fragments | Debris list, each fragment with its own β | §450.121 debris analysis |
-| 10 | Population and casualty model | Casualty areas, population grid, E_c | §450.135 debris risk analysis (step 3) |
 | 11 | Burn direction as a quaternion | Attitude `q_BN` (or `q_BH`) for the burn instead of two angles in H | Real attitude dispersions; finite burns |
 
 ## Monte Carlo method
@@ -48,4 +53,4 @@ Decisions already made, to pick up from:
 
 ## Conventions
 
-- Register tokens upstream in gnc-conventions for quantities currently in plain snake_case: `altitude`, `rho`, `beta`, `downrange`, `density_factor`, `burn_angle`, `burn_angle_oop`, `arglat_burn` (argument of latitude: `u` is taken by "unit vector"), `lat_*` / `lon_*`, `azimuth_impact`, `east` / `north`, `along_track` / `cross_track`.
+- Register tokens upstream in gnc-conventions for quantities currently in plain snake_case: `altitude`, `rho`, `beta`, `downrange`, `density_factor`, `burn_angle`, `burn_angle_oop`, `arglat_burn` (argument of latitude: `u` is taken by "unit vector"), `lat_*` / `lon_*`, `azimuth_impact`, `east` / `north`, `along_track` / `cross_track`; from step 3: `casualty_area`, `expected_casualties`, `p_casualty`, `p_impact`, population `count` / `density` / `people` / `rural_density`, `cell_size`, `distance`, `bearing`, `kernel_width`, `threshold`, `p_samples`, `lat_nominal` / `lon_nominal` / `azimuth_nominal`, `lat_ls` / `lon_ls` (Ls origin), `lat_ref` / `lon_ref`.

@@ -21,3 +21,5 @@ For anything the rules above don't cover, read `docs/gnc-conventions/CONVENTIONS
 - Quantities with no registered token use plain SI snake_case (list in `ROADMAP.md`, Conventions). Candidates to register upstream.
 - Check names with: `python docs/gnc-conventions/lint/check_names.py .`
 - Retarget the nominal impact with: `python tools/target_impact.py --lat <deg> --lon <deg>`
+- Step 3 risk lives in `risk.py` (E_c, P_c, containment region), `population.py` (population grids) and `geo.py` (`R_EARTH`, Ls offsets, great-circle distance, coastlines). Ls is only ever centered on the nominal impact; distances from other points use `great_circle_distance`. Population grids are GPW v4.11 ESRI ASCII counts kept in `data/` and gitignored (the user downloads them; they need an Earthdata account). The Natural Earth coastline file in `data/` is committed (public domain).
+- `risk.expected_casualties_sample` is the user's to write: don't fill it in unless asked.

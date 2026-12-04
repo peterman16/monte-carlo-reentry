@@ -31,9 +31,9 @@ from astropy.time import Time
 from scipy.integrate import solve_ivp
 
 from adapters.earth_orientation import C_EN_at, earth_orientation, t_tt_from_time
+from geo import R_EARTH, plot_coastlines
 
 MU = 3.986004418e14  # Earth gravitational parameter [m^3/s^2]
-R_EARTH = 6371e3  # mean Earth radius [m]
 G0 = 9.80665  # standard gravity, for reporting decelerations in g0 [m/s^2]
 
 
@@ -330,6 +330,7 @@ def plot(result: Result) -> None:
     ax0.plot(np.degrees(result.lon_impact), np.degrees(result.lat_impact), "rx", markersize=10)
     ax0.set(xlim=(-180, 180), ylim=(-90, 90), xlabel="Longitude [deg]", ylabel="Latitude [deg]",
             title=f"Ground track ({dt_burn_hist[-1] / 60:.0f} min)")
+    plot_coastlines(ax0)
     ax1.plot(result.downrange_hist / 1e3, result.altitude_hist / 1e3)
     ax1.set(xlabel="Downrange [km]", ylabel="Altitude [km]", title="Altitude vs downrange")
     ax2.plot(result.vmag_hist_BN / 1e3, result.altitude_hist / 1e3)
