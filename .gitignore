@@ -1,6 +1,5 @@
-﻿__pycache__/
+__pycache__/
 .pytest_cache/
 *.pyc
 mc_results.csv
-data/gpw*
 data/*.zip
