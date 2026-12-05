@@ -19,6 +19,9 @@ E_c is computed three ways, as cross-checks:
 One kernel density estimate (impact_kde, over Ls east/north) serves both the
 individual risk and the containment region.
 
+Runs still in orbit at dt_max reenter uncontrolled later, at an unknown time:
+their impact is spread over the orbit's latitude band (uncontrolled_impact_density).
+
 Population centers are approximated by population-grid cells (15 arc-minutes,
 about 28 km, for GPW); aggregating cells into named places is not modelled.
 Plain SI snake_case names for quantities gnc-conventions has no token for yet
@@ -31,6 +34,7 @@ from dataclasses import dataclass
 from enum import Enum
 
 import numpy as np
+from scipy.spatial import cKDTree
 from scipy.stats import gaussian_kde
 
 from geo import R_EARTH, along_cross_from_ls, ls_from_along_cross, ls_offsets
@@ -42,8 +46,8 @@ LIMIT_EXPECTED_CASUALTIES = 1e-4  # collective public risk, 450.101(b)(1)(i) [ca
 LIMIT_P_CASUALTY = 1e-6  # individual public risk, 450.101(b)(2)(i) [-]
 P_CONTAINMENT = 0.97  # 450.101(f) [-]
 N_TOP_CELLS = 10  # population centers reported, 450.135(c)
-N_SUB = 8  # sub-points per cell side when averaging the impact density over a cell
-KDE_REACH = 5.0  # cells farther than this many kernel widths beyond every impact are skipped
+N_SUB = 8  # most sub-points per cell side when averaging the impact density over a cell
+KDE_REACH = 5.0  # cells farther than this many kernel widths from every impact are skipped
 
 
 def intact_casualty_area(area_vehicle: float = AREA_VEHICLE, area_person: float = AREA_PERSON) -> float:
@@ -81,6 +85,12 @@ class Impacts:
     lat_nominal: float  # Ls origin: the nominal impact [rad]
     lon_nominal: float  # [rad]
     azimuth_nominal: float  # nominal arrival heading, from north toward east [rad]
+    n_runs: int  # all runs, including those still in orbit at dt_max (uncontrolled reentry)
+    inclination: float  # orbit inclination, which bounds where an uncontrolled reentry can land [rad]
+
+    @property
+    def fraction_landed(self) -> float:
+        return len(self.lat) / self.n_runs
 
 
 # ---------------------------------------------------------------------------
@@ -136,22 +146,50 @@ class GriddedRisk:
     cells: list[CellRisk]  # cells that took hits, largest E_c contribution first
 
 
-def expected_casualties_gridded(lat_impact, lon_impact, grid: PopulationGrid, casualty_area: float) -> GriddedRisk:
+def expected_casualties_gridded(lat_impact, lon_impact, grid: PopulationGrid, casualty_area: float,
+                                n_runs: int | None = None) -> GriddedRisk:
     """E_c = sum over cells of P(impact in cell) * density * A_c, P from a 2D histogram of the impacts.
 
     The histogram bins against the cell edges with np.histogram2d, independently of
     PopulationGrid.cell_index, which the sample average uses to look up densities.
+    P is the fraction of n_runs (default: the number of impacts), so runs that did
+    not land here count as landing nowhere in the grid.
     """
     lon_edges = np.arange(grid.count.shape[1] + 1) * grid.cell_size  # east of the grid's western edge
     hits, _, _ = np.histogram2d(np.asarray(lat_impact, dtype=float), grid.lon_east_of_west_edge(lon_impact),
                                 bins=(grid.lat_edges(), lon_edges))
-    p_impact = hits / len(np.atleast_1d(lat_impact))
+    p_impact = hits / (len(np.atleast_1d(lat_impact)) if n_runs is None else n_runs)
     expected_casualties_cell = p_impact * grid.density() * casualty_area
 
     i_hit, j_hit = np.nonzero(hits)
     order = np.argsort(-expected_casualties_cell[i_hit, j_hit], kind="stable")
     cells = [_cell_risk(grid, i, j, p_impact, expected_casualties_cell) for i, j in zip(i_hit[order], j_hit[order])]
     return GriddedRisk(float(expected_casualties_cell.sum()), p_impact, expected_casualties_cell, cells)
+
+
+# ---------------------------------------------------------------------------
+# Uncontrolled reentry: runs that are still in orbit at dt_max
+# ---------------------------------------------------------------------------
+def fraction_of_time_below(lat, inclination: float):
+    """Fraction of a circular orbit's time spent south of latitude lat [rad].
+
+    sin(lat) = sin(i) sin(u) with the argument of latitude u uniform in time, so
+    F(lat) = 1/2 + arcsin(sin(lat) / sin(i)) / pi, clipped to [0, 1]. Its derivative,
+    the time density cos(lat) / (pi sqrt(sin^2 i - sin^2 lat)), piles up near +-i.
+    """
+    ratio = np.clip(np.sin(np.asarray(lat, dtype=float)) / math.sin(inclination), -1.0, 1.0)
+    return 0.5 + np.arcsin(ratio) / math.pi
+
+
+def uncontrolled_impact_density(grid: PopulationGrid, inclination: float) -> np.ndarray:
+    """Impact probability per m^2 in each cell for a reentry at an unknown time [1/m^2].
+
+    The orbit drifts in longitude as the Earth turns under it, so longitude is
+    uniform and latitude follows the time the orbit spends there.
+    """
+    p_row = np.diff(fraction_of_time_below(grid.lat_edges(), inclination))  # P(impact in each latitude row)
+    p_cell = p_row * grid.cell_size / (2 * math.pi)
+    return np.broadcast_to((p_cell / grid.cell_area())[:, None], grid.count.shape)
 
 
 # ---------------------------------------------------------------------------
@@ -181,31 +219,48 @@ def cell_risk_kde(kde: gaussian_kde, lat_nominal: float, lon_nominal: float, gri
 
     kde is impact_kde of the impacts' Ls offsets from (lat_nominal, lon_nominal).
     Averaging over the cell is the risk of a resident placed uniformly in it; a
-    cell-center value could miss a footprint narrower than the cell. Only cells
-    within reach of the impacts (KDE_REACH kernel widths beyond the farthest one)
-    are evaluated; beyond that the density is negligible.
+    cell-center value could miss a footprint narrower than the cell, so cells get
+    n_sub x n_sub sub-points spaced at most half the narrowest kernel width apart
+    (one point per cell when the kernels are wider than cells, as for failure
+    modes; up to N_SUB per side for the thin nominal footprint).
+
+    Only populated cells within KDE_REACH kernel widths of some impact (plus the
+    cell's own size) are evaluated, measured in the kernel's own shape with a k-d
+    tree; beyond that the density is negligible. A long, curved footprint so keeps
+    the cells along it, not every cell in a circle around it.
     """
-    kernel_width = math.sqrt(np.linalg.eigvalsh(kde.covariance)[-1])
-    reach = (np.hypot(kde.dataset[0], kde.dataset[1]).max() + KDE_REACH * kernel_width
-             + grid.cell_size * R_EARTH * math.sqrt(2))
-
-    lat_c, lon_c = np.meshgrid(grid.lat_centers(), grid.lon_centers(), indexing="ij")
-    east_c, north_c = ls_offsets(lat_c, lon_c, lat_nominal, lon_nominal)
-    i_cell, j_cell = np.nonzero((grid.count > 0) & (np.hypot(east_c, north_c) <= reach))
     p_casualty_cell = np.zeros(grid.count.shape)
-    if len(i_cell) == 0:
-        return KdeRisk(0.0, math.nan, math.nan, 0.0, p_casualty_cell)
+    kernel_widths = np.sqrt(np.linalg.eigvalsh(kde.covariance))  # ascending [m]
+    cell_width = grid.cell_size * R_EARTH  # north-south extent of a cell [m]
+    n_sub = int(np.clip(math.ceil(cell_width / (0.5 * kernel_widths[0])), 1, N_SUB))
 
-    lat_sub, lon_sub = grid.sub_points(i_cell, j_cell, N_SUB)
+    i_pop, j_pop = np.nonzero(grid.count > 0)
+    east_c, north_c = ls_offsets(grid.lat_centers()[i_pop], grid.lon_centers()[j_pop], lat_nominal, lon_nominal)
+    whiten = np.linalg.inv(np.linalg.cholesky(kde.covariance))  # kernel shape -> unit circle
+    tree = cKDTree((whiten @ kde.dataset).T)
+    distance_whitened, _ = tree.query((whiten @ np.vstack((east_c, north_c))).T)
+    near = distance_whitened <= KDE_REACH + cell_width * math.sqrt(2) / kernel_widths[0]
+    i_cell, j_cell = i_pop[near], j_pop[near]
+    if len(i_cell) == 0:
+        return kde_risk_from_cells(p_casualty_cell, grid)
+
+    lat_sub, lon_sub = grid.sub_points(i_cell, j_cell, n_sub)
     east_sub, north_sub = ls_offsets(lat_sub, lon_sub, lat_nominal, lon_nominal)
     density_impact = kde(np.vstack((east_sub.ravel(), north_sub.ravel()))).reshape(east_sub.shape).mean(axis=1)
     p_casualty_cell[i_cell, j_cell] = density_impact * casualty_area
+    return kde_risk_from_cells(p_casualty_cell, grid)
 
-    i_max, j_max = np.unravel_index(np.argmax(p_casualty_cell), p_casualty_cell.shape)
+
+def kde_risk_from_cells(p_casualty_cell: np.ndarray, grid: PopulationGrid) -> KdeRisk:
+    """Largest individual risk, where it is, and the smoothed E_c, from P_c in every cell."""
+    if not np.any((grid.count > 0) & (p_casualty_cell > 0)):
+        return KdeRisk(0.0, math.nan, math.nan, 0.0, p_casualty_cell)
+    p_casualty_populated = np.where(grid.count > 0, p_casualty_cell, 0.0)
+    i_max, j_max = np.unravel_index(np.argmax(p_casualty_populated), p_casualty_cell.shape)
     return KdeRisk(
-        p_casualty_max=float(p_casualty_cell[i_max, j_max]),
-        lat_max=float(lat_c[i_max, j_max]),
-        lon_max=float(lon_c[i_max, j_max]),
+        p_casualty_max=float(p_casualty_populated[i_max, j_max]),
+        lat_max=float(grid.lat_centers()[i_max]),
+        lon_max=float(grid.lon_centers()[j_max]),
         expected_casualties=float(np.sum(grid.count * p_casualty_cell)),
         p_casualty_cell=p_casualty_cell,
     )
@@ -219,22 +274,36 @@ class RiskReport:
     casualty_area: float  # [m^2]
     expected_casualties: float  # sample average [casualties]
     expected_casualties_se: float  # its standard error [casualties]
-    gridded: GriddedRisk
+    expected_casualties_uncontrolled: float  # share from runs still in orbit at dt_max [casualties]
+    gridded: GriddedRisk  # landed runs only; add expected_casualties_uncontrolled for the total
     kde: KdeRisk
     top_cells: list[CellRisk]  # 450.135(c): top ten, plus any above 1% / 10% of the limits
 
 
-def assess_risk(impacts: Impacts, kde: gaussian_kde, grid: PopulationGrid, casualty_area: float) -> RiskReport:
-    """Collective and individual risk of one batch of impacts over a population grid.
+def assess_risk(impacts: Impacts, kde: gaussian_kde | None, grid: PopulationGrid, casualty_area: float) -> RiskReport:
+    """Collective and individual risk of one batch over a population grid.
+
+    Landed runs are placed where they hit; runs still in orbit at dt_max are spread
+    over the orbit's latitude band (uncontrolled_impact_density). kde is impact_kde
+    of the landed runs, or None if too few landed to build one.
 
     Population centers (cells) are ranked by their gridded E_c contribution. Cells
     beyond the top ten are added if their E_c exceeds 1% of the collective limit or
     their P_c exceeds 10% of the individual limit (450.135(c)).
     """
-    expected_casualties, expected_casualties_se = expected_casualties_sample(
-        grid.density_at(impacts.lat, impacts.lon), casualty_area)
-    gridded = expected_casualties_gridded(impacts.lat, impacts.lon, grid, casualty_area)
-    kde_risk = cell_risk_kde(kde, impacts.lat_nominal, impacts.lon_nominal, grid, casualty_area)
+    n_up = impacts.n_runs - len(impacts.lat)
+    p_uncontrolled_cell = uncontrolled_impact_density(grid, impacts.inclination)
+    density_uncontrolled = float(np.sum(p_uncontrolled_cell * grid.count))  # people/m^2 where it lands, on average
+    density_impact = np.concatenate((grid.density_at(impacts.lat, impacts.lon), np.full(n_up, density_uncontrolled)))
+    expected_casualties, expected_casualties_se = expected_casualties_sample(density_impact, casualty_area)
+    expected_casualties_uncontrolled = n_up / impacts.n_runs * density_uncontrolled * casualty_area
+
+    gridded = expected_casualties_gridded(impacts.lat, impacts.lon, grid, casualty_area, impacts.n_runs)
+    p_casualty_cell = (1 - impacts.fraction_landed) * p_uncontrolled_cell * casualty_area
+    if kde is not None:
+        p_casualty_landed = cell_risk_kde(kde, impacts.lat_nominal, impacts.lon_nominal, grid, casualty_area)
+        p_casualty_cell = p_casualty_cell + impacts.fraction_landed * p_casualty_landed.p_casualty_cell
+    kde_risk = kde_risk_from_cells(p_casualty_cell, grid)
 
     ranked = [(i, j) for i, j in zip(*np.nonzero(gridded.p_impact))]
     ranked.sort(key=lambda ij: gridded.expected_casualties_cell[ij], reverse=True)
@@ -246,7 +315,8 @@ def assess_risk(impacts: Impacts, kde: gaussian_kde, grid: PopulationGrid, casua
     chosen += [ij for ij in zip(*np.nonzero(above)) if ij not in hit]
     top_cells = [_cell_risk(grid, i, j, gridded.p_impact, gridded.expected_casualties_cell, kde_risk.p_casualty_cell)
                  for i, j in chosen]
-    return RiskReport(casualty_area, expected_casualties, expected_casualties_se, gridded, kde_risk, top_cells)
+    return RiskReport(casualty_area, expected_casualties, expected_casualties_se, expected_casualties_uncontrolled,
+                      gridded, kde_risk, top_cells)
 
 
 # ---------------------------------------------------------------------------

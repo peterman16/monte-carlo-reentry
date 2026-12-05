@@ -20,9 +20,12 @@ import argparse
 import csv
 import math
 import sys
+import os
 import time
+from concurrent.futures import ProcessPoolExecutor
 from dataclasses import asdict, dataclass, fields, replace
 from functools import partial
+from itertools import repeat
 from typing import Callable
 
 import numpy as np
@@ -43,6 +46,10 @@ SIGMA_BURN_ANGLE_OOP = math.radians(1.0)  # burn pointing toward orbit normal, n
 SIGMA_DT_BURN_OFFSET = 1.0  # burn timing, normal [s]
 SIGMA_LN_BETA = 0.1  # ballistic coefficient, lognormal: sigma of ln(beta) [-]
 SIGMA_LN_DENSITY_FACTOR = 0.2  # density multiplier, lognormal: sigma of ln(factor) [-]
+
+# Each worker process loads its own copy of numpy, scipy and astropy (Windows spawns
+# fresh interpreters), a few hundred MB each: more than 4 can exhaust memory on an 8 GB machine.
+DEFAULT_WORKERS = min(4, os.cpu_count() or 1)
 
 P_LOW = 0.135  # lower percentile reported, the -3 sigma equivalent [%]
 P_HIGH = 99.865  # upper percentile reported, the +3 sigma equivalent [%]
@@ -164,38 +171,59 @@ def footprint_offsets(r_impact_BE_E: np.ndarray, nominal: Result) -> tuple[float
     return float(east), float(north), float(along_track), float(cross_track)
 
 
-def run_batch(n: int, seed: int, sampler: Sampler = sample_params, nominal_params: Params | None = None) -> list[Record]:
-    """Fly n runs with inputs drawn by sampler from one seeded generator.
+def _fly(params: Params, nominal: Result) -> Record:
+    """Fly one run and record its inputs and outcomes."""
+    result = simulate(params)
+    east, north, along_track, cross_track = footprint_offsets(result.r_impact_BE_E, nominal)
+    return Record(
+        dvmag_burn=params.dvmag_burn,
+        burn_angle=params.burn_angle,
+        burn_angle_oop=params.burn_angle_oop,
+        dt_burn_offset=params.dt_burn_offset,
+        beta=params.beta,
+        density_factor=params.density_factor,
+        impacted=result.impacted,
+        downrange=result.downrange,
+        dt_flight=result.dt_flight,
+        peak_decel_g0=result.peak_decel_g0,
+        lat_impact=result.lat_impact,
+        lon_impact=result.lon_impact,
+        east=east,
+        north=north,
+        along_track=along_track,
+        cross_track=cross_track,
+    )
 
-    Footprint offsets are measured from the impact of nominal_params (default Params()).
+
+def _fly_chunk(sampler: Sampler, nominal_params: Params, seeds: list[np.random.SeedSequence]) -> list[Record]:
+    """Fly one run per seed. Runs in a worker process, so it flies its own nominal."""
+    nominal = simulate(nominal_params)
+    return [_fly(sampler(np.random.default_rng(seed)), nominal) for seed in seeds]
+
+
+def run_batch(n: int, seed: int | list[int], sampler: Sampler = sample_params, nominal_params: Params | None = None,
+              workers: int = 1) -> list[Record]:
+    """Fly n runs, each with inputs drawn by sampler from its own random stream.
+
+    Run k draws only from stream k of SeedSequence(seed).spawn(n), so a seed
+    reproduces a batch exactly, whichever process flies each run and however
+    many workers there are. With workers > 1 the runs are split into chunks
+    flown by a process pool; sampler must then be picklable (a module-level
+    function, or a functools.partial of one). Footprint offsets are measured
+    from the impact of nominal_params (default Params()).
     """
-    nominal = simulate(Params() if nominal_params is None else nominal_params)
-    rng = np.random.default_rng(seed)
-    records = []
-    for _ in range(n):
-        params = sampler(rng)
-        result = simulate(params)
-        east, north, along_track, cross_track = footprint_offsets(result.r_impact_BE_E, nominal)
-        records.append(
-            Record(
-                dvmag_burn=params.dvmag_burn,
-                burn_angle=params.burn_angle,
-                burn_angle_oop=params.burn_angle_oop,
-                dt_burn_offset=params.dt_burn_offset,
-                beta=params.beta,
-                density_factor=params.density_factor,
-                impacted=result.impacted,
-                downrange=result.downrange,
-                dt_flight=result.dt_flight,
-                peak_decel_g0=result.peak_decel_g0,
-                lat_impact=result.lat_impact,
-                lon_impact=result.lon_impact,
-                east=east,
-                north=north,
-                along_track=along_track,
-                cross_track=cross_track,
-            )
-        )
+    nominal_params = Params() if nominal_params is None else nominal_params
+    seeds = np.random.SeedSequence(seed).spawn(n)
+    if workers <= 1:
+        return _fly_chunk(sampler, nominal_params, seeds)
+
+    n_chunks = min(n, 4 * workers)  # a few chunks per worker evens out slow runs
+    chunks = [seeds[k::n_chunks] for k in range(n_chunks)]
+    with ProcessPoolExecutor(max_workers=workers) as pool:
+        flown = list(pool.map(_fly_chunk, repeat(sampler), repeat(nominal_params), chunks))
+    records: list[Record | None] = [None] * n
+    for k, chunk_records in enumerate(flown):
+        records[k::n_chunks] = chunk_records
     return records
 
 
@@ -272,8 +300,12 @@ def running_stats(values: np.ndarray, n_points: int = 200) -> tuple[np.ndarray, 
     return k_eval, mean_k, p_high_k
 
 
-def impacts_from_records(records: list[Record], nominal: Result) -> risk.Impacts:
-    """The impact points of the runs that reached the ground, for risk.py."""
+def impacts_from_records(records: list[Record], nominal: Result, inclination: float) -> risk.Impacts:
+    """The impact points of the runs that reached the ground, for risk.py.
+
+    Runs still in orbit at dt_max are counted in n_runs; risk.py treats them as
+    uncontrolled reentries within the orbit's inclination.
+    """
     impacted = [r for r in records if r.impacted]
     return risk.Impacts(
         lat=np.array([r.lat_impact for r in impacted]),
@@ -283,6 +315,8 @@ def impacts_from_records(records: list[Record], nominal: Result) -> risk.Impacts
         lat_nominal=nominal.lat_impact,
         lon_nominal=nominal.lon_impact,
         azimuth_nominal=nominal.azimuth_impact,
+        n_runs=len(records),
+        inclination=inclination,
     )
 
 
@@ -389,7 +423,11 @@ def print_part450(region: risk.ContainmentRegion, ellipse: Ellipse, report: risk
     collective = risk.verdict(expected_casualties, risk.LIMIT_EXPECTED_CASUALTIES, expected_casualties_se)
     print(f"  Collective E_c, sample average  {expected_casualties:9.2e} +- {expected_casualties_se:8.2e}  "
           f"limit {risk.LIMIT_EXPECTED_CASUALTIES:.0e}  {collective.value}")
-    print(f"  Collective E_c, gridded         {report.gridded.expected_casualties:9.2e}  (same samples, binned per cell)")
+    expected_casualties_gridded = report.gridded.expected_casualties + report.expected_casualties_uncontrolled
+    print(f"  Collective E_c, gridded         {expected_casualties_gridded:9.2e}  (same samples, binned per cell)")
+    if report.expected_casualties_uncontrolled > 0:
+        print(f"    of which uncontrolled reentry {report.expected_casualties_uncontrolled:9.2e}  "
+              f"(runs still in orbit after the simulated time)")
     print(f"  Collective E_c, kernel density  {report.kde.expected_casualties:9.2e}  (smoothed)")
     kde = report.kde
     where = (f"at {math.degrees(kde.lat_max):+.2f}, {math.degrees(kde.lon_max):+.2f} deg"
@@ -414,6 +452,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--target", type=float, nargs=2, metavar=("LAT", "LON"),
                         help="retarget the nominal impact to this latitude/longitude [deg]")
     parser.add_argument("--population", help="population-count grid, ESRI ASCII (.asc), e.g. GPW v4.11")
+    parser.add_argument("--workers", type=int, default=DEFAULT_WORKERS,
+                        help=f"processes flying runs (default {DEFAULT_WORKERS})")
     parser.add_argument("--no-plot", action="store_true", help="skip the plots")
     args = parser.parse_args(argv)
 
@@ -427,10 +467,10 @@ def main(argv: list[str] | None = None) -> int:
     print(f"Nominal impact: {math.degrees(nominal.lat_impact):+.3f} deg lat, {math.degrees(nominal.lon_impact):+.3f} deg lon")
 
     dt_wall_start = time.perf_counter()
-    records = run_batch(args.n, args.seed, partial(sample_params, nominal=nominal_params), nominal_params)
+    records = run_batch(args.n, args.seed, partial(sample_params, nominal=nominal_params), nominal_params, args.workers)
     dt_wall_batch = time.perf_counter() - dt_wall_start
     summary = summarize(records)
-    impacts = impacts_from_records(records, nominal)
+    impacts = impacts_from_records(records, nominal, nominal_params.i)
     kde = risk.impact_kde(impacts.east, impacts.north)
     region = risk.containment_region(kde, impacts.azimuth_nominal, P_CONTAINMENT)
 

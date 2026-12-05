@@ -7,12 +7,15 @@ Ideas collected while building the project. Rough priority within each section, 
 - **3D state** (`REENTRY_X`: 6 elements in N) and **Earth rotation** (co-rotating atmosphere; real GCRF→ITRF orientation from astropy at the burn epoch; impacts as latitude/longitude; burn timing dispersion). Nominal impact targeted at Point Nemo with `tools/target_impact.py`.
 - **Step 3, footprint to Part 450 risk** (`risk.py`, `population.py`, `geo.py`, `targeting.py`): intact vehicle, A_c = (√A_vehicle + √A_person)² with everyone unsheltered; collective E_c three ways (sample average with standard error, gridded, kernel density); individual P_c per population cell from a kernel density of the impacts; 97% highest-density containment region (leave-one-out threshold, so it holds 97% of new impacts); top population cells (§450.135(c)); coastlines (Natural Earth 1:110m); `--target` to aim the nominal elsewhere; population from a GPW v4.11 ASCII grid or synthetic.
 
-## Step 3b: failure modes (next)
+- **Step 3b, failure modes** (`failure_modes.py`): underburn, overburn and attitude failure during the burn, each with an illustrative probability and its own batch; conditional E_c per mode against 1×10⁻³ (§450.101(c)); total E_c and per-cell individual risk as probability-weighted sums. Runs still in orbit at the end of the simulated time count as uncontrolled reentries spread over the orbit's latitude band.
+- **Parallel batches**: process pool with one random stream per run (`SeedSequence(seed).spawn(n)`), so a seed reproduces a batch on any number of cores. This changed the runs a given seed produces, from step 3b on.
 
-- Reasonably foreseeable failure modes (e.g. burn cut short, attitude failure during the burn, early breakup), each with a probability and its own dispersions.
-- Conditional E_c per failure mode against 1×10⁻³ (§450.101(c), §450.135(b)), and total E_c as the probability-weighted sum.
+## Step 4: breakup and debris (next)
+
+- Fragments: breakup into a debris list, each fragment with its own β and casualty area (model fidelity item 9); explosive vs inert debris.
+- Breakup as a failure mode at a range of times along the trajectory (instantaneous impact point analysis).
 - Sheltering: people in buildings and vehicles, with reduced casualty areas and casualty probabilities (§450.135 vulnerability).
-- Fragments: breakup into a debris list, each fragment with its own β and casualty area (model fidelity item 9).
+- More failure modes: burn timing errors (minutes off schedule), early breakup.
 
 ## Part 450 items left out of step 3
 
@@ -47,10 +50,12 @@ Ideas collected while building the project. Rough priority within each section, 
 
 ## Performance
 
-- **Run batches in parallel** across CPU cores with a process pool (8 logical cores here: about 5–7×, so a 1,000-run batch from ~23 s to ~4 s). Give each run its own random stream with `np.random.SeedSequence(seed).spawn(n)` so a seed still reproduces a batch exactly and results don't depend on the number of cores. Changes the numbers produced by a given seed.
+- **Grazing underburns**: runs whose post-burn perigee sits around 100–135 km dip through the upper atmosphere every orbit for the full `dt_max` and cost about 3× a nominal run. Runs with a higher perigee are already cheap (big solver steps in vacuum), and stopping the grazing ones early would change which of them land, so an early exit doesn't pay. Measured 2026-12-04: risk assessment, not flying, was 90% of a failure analysis until `cell_risk_kde` stopped evaluating every populated cell on Earth.
 - **Analytic Kepler coast** to entry interface (~120 km) instead of integrating it. Small gain; the coast is a small share of solver steps.
-- **Numba or a hand-written integrator**: large effort, only if the above isn't enough.
+- **Numba**: `@njit` on `f` plus a hand-written adaptive RK45 with the ground event, so the whole run is compiled (about 20–100× per run). Still Python syntax. Worth it once step 4 multiplies the run count.
+- **Vectorize across runs**: integrate all N runs at once as an (N, 6) state with a fixed-step RK4 in numpy, freezing each run at the ground (about 50–100×). Needs a step-size study, since there is no adaptive step control per run.
+- **Compiled kernel** (C++/Rust/Julia) called from Python: only past ~10⁵–10⁶ runs per analysis, and once the model stops changing.
 
 ## Conventions
 
-- Register tokens upstream in gnc-conventions for quantities currently in plain snake_case: `altitude`, `rho`, `beta`, `downrange`, `density_factor`, `burn_angle`, `burn_angle_oop`, `arglat_burn` (argument of latitude: `u` is taken by "unit vector"), `lat_*` / `lon_*`, `azimuth_impact`, `east` / `north`, `along_track` / `cross_track`; from step 3: `casualty_area`, `expected_casualties`, `p_casualty`, `p_impact`, population `count` / `density` / `people` / `rural_density`, `cell_size`, `distance`, `bearing`, `kernel_width`, `threshold`, `p_samples`, `lat_nominal` / `lon_nominal` / `azimuth_nominal`, `lat_ls` / `lon_ls` (Ls origin), `lat_ref` / `lon_ref`.
+- Register tokens upstream in gnc-conventions for quantities currently in plain snake_case: `altitude`, `rho`, `beta`, `downrange`, `density_factor`, `burn_angle`, `burn_angle_oop`, `arglat_burn` (argument of latitude: `u` is taken by "unit vector"), `lat_*` / `lon_*`, `azimuth_impact`, `east` / `north`, `along_track` / `cross_track`; from step 3: `casualty_area`, `expected_casualties`, `p_casualty`, `p_impact`, population `count` / `density` / `people` / `rural_density`, `cell_size`, `distance`, `bearing`, `kernel_width`, `threshold`, `p_samples`, `lat_nominal` / `lon_nominal` / `azimuth_nominal`, `lat_ls` / `lon_ls` (Ls origin), `lat_ref` / `lon_ref`; from step 3b: `inclination` (the spec's orbital-element token is `i`), `fraction_landed`, `probability`, `weights`.

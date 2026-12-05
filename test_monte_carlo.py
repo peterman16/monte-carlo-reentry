@@ -63,10 +63,16 @@ def test_different_seeds_give_different_batches():
 
 def test_records_carry_the_sampled_inputs():
     records = run_batch(3, seed=3, sampler=dv_only_sampler)
-    rng = np.random.default_rng(3)
-    expected_dv = [dv_only_sampler(rng).dvmag_burn for _ in range(3)]
+    streams = np.random.SeedSequence(3).spawn(3)  # one random stream per run
+    expected_dv = [dv_only_sampler(np.random.default_rng(stream)).dvmag_burn for stream in streams]
 
     assert [r.dvmag_burn for r in records] == expected_dv
+
+
+def test_parallel_batch_matches_serial_batch_run_for_run():
+    serial = run_batch(5, seed=9, sampler=sample_params, workers=1)
+    parallel = run_batch(5, seed=9, sampler=sample_params, workers=2)
+    assert parallel == serial
 
 
 def test_burn_magnitude_error_moves_impact_along_track_not_across():

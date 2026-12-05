@@ -22,4 +22,6 @@ For anything the rules above don't cover, read `docs/gnc-conventions/CONVENTIONS
 - Check names with: `python docs/gnc-conventions/lint/check_names.py .`
 - Retarget the nominal impact with: `python tools/target_impact.py --lat <deg> --lon <deg>`
 - Step 3 risk lives in `risk.py` (E_c, P_c, containment region), `population.py` (population grids) and `geo.py` (`R_EARTH`, Ls offsets, great-circle distance, coastlines). Ls is only ever centered on the nominal impact; distances from other points use `great_circle_distance`. The GPW v4.11 2020 15′ population count (ESRI ASCII) and the Natural Earth coastlines are committed in `data/`, with sources and citation in `data/README.md`. Other GPW grids need an Earthdata account to download.
-- `risk.expected_casualties_sample` is the user's to write: don't fill it in unless asked.
+- Step 3b failure modes live in `failure_modes.py` (its own script: `python failure_modes.py [--target LAT LON] [--n N]`). Failure probabilities there are illustrative, not reliability data.
+- `run_batch` gives each run its own stream from `SeedSequence(seed).spawn(n)`; with `workers > 1` samplers must be picklable (module-level functions or `functools.partial`). Scripts that call `main()` of either harness need an `if __name__ == "__main__":` guard (Windows spawns worker processes).
+- `failure_modes.total_expected_casualties` is the user's to write: don't fill it in unless asked.

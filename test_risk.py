@@ -18,8 +18,10 @@ from risk import (
     containment_region,
     expected_casualties_gridded,
     expected_casualties_sample,
+    fraction_of_time_below,
     impact_kde,
     intact_casualty_area,
+    uncontrolled_impact_density,
     verdict,
 )
 
@@ -147,7 +149,7 @@ def gaussian_impacts(sigma_east, sigma_north, n, lat0, lon0, seed=3):
     east = rng.normal(0.0, sigma_east, n)
     north = rng.normal(0.0, sigma_north, n)
     lat, lon = lat_lon_from_ls(east, north, lat0, lon0)
-    return Impacts(lat, lon, east, north, lat0, lon0, azimuth_nominal=0.0)
+    return Impacts(lat, lon, east, north, lat0, lon0, azimuth_nominal=0.0, n_runs=n, inclination=math.radians(51.6))
 
 
 def box_grid(rho):
@@ -191,12 +193,76 @@ def test_assess_risk_lists_top_ten_cells_by_gridded_casualties_with_their_indivi
     assert report.expected_casualties == pytest.approx(report.gridded.expected_casualties, rel=1e-9)
 
 
+def test_kde_risk_of_a_wide_footprint_matches_uniform_density_without_sub_points():
+    # Kernels far wider than a cell: one point per cell is enough, and E_c is still rho * A_c.
+    rho = 1e-6
+    lat0, lon0 = 0.5 * DEG, 0.5 * DEG
+    impacts = gaussian_impacts(400e3, 400e3, 500, lat0, lon0)
+    grid = synthetic_grid(cell_size=DEG, rural_density=rho, lat_south=-40 * DEG, lat_north=40 * DEG,
+                          lon_west=-40 * DEG, lon_east=40 * DEG)
+    kde_risk = cell_risk_kde(impact_kde(impacts.east, impacts.north), lat0, lon0, grid, casualty_area=8.0)
+    assert kde_risk.expected_casualties == pytest.approx(rho * 8.0, rel=0.03)
+
+
+def test_kde_risk_reaches_people_along_a_long_arc_but_not_far_from_it():
+    # A 4,000 km arc of impacts heading north, with towns beside its far end and far off to the side.
+    rng = np.random.default_rng(8)
+    north = rng.uniform(0.0, 4000e3, 400)
+    east = 3e-8 * north**2 + rng.normal(0.0, 5e3, 400)
+    lat0, lon0 = 0.0, 0.0
+    lat, lon = lat_lon_from_ls(east, north, lat0, lon0)
+    town_on_arc = City(*lat_lon_from_ls(3e-8 * 3800e3**2, 3800e3, lat0, lon0), people=1e5, sigma=10e3)
+    town_off_arc = City(*lat_lon_from_ls(-3000e3, 1000e3, lat0, lon0), people=1e5, sigma=10e3)
+    grid = synthetic_grid(cell_size=0.25 * DEG, cities=[town_on_arc, town_off_arc], lat_south=-10 * DEG,
+                          lat_north=45 * DEG, lon_west=-40 * DEG, lon_east=20 * DEG)
+    kde_risk = cell_risk_kde(impact_kde(east, north), lat0, lon0, grid, casualty_area=8.0)
+
+    i_on, j_on, _ = grid.cell_index(town_on_arc.lat, town_on_arc.lon)
+    i_off, j_off, _ = grid.cell_index(town_off_arc.lat, town_off_arc.lon)
+    assert kde_risk.p_casualty_cell[i_on, j_on] > 0.0
+    assert kde_risk.p_casualty_cell[i_off, j_off] == 0.0
+
+
+# --- uncontrolled reentry ---------------------------------------------------------
+def test_time_below_latitude_matches_sampling_a_circular_orbit():
+    inclination = math.radians(51.6)
+    u = np.random.default_rng(7).uniform(0.0, 2 * math.pi, 200_000)  # argument of latitude, uniform in time
+    lat = np.arcsin(math.sin(inclination) * np.sin(u))
+    for lat_check in np.radians([-50.0, -30.0, 0.0, 20.0, 45.0, 51.0]):
+        assert fraction_of_time_below(lat_check, inclination) == pytest.approx(np.mean(lat < lat_check), abs=0.004)
+    assert fraction_of_time_below(math.radians(60.0), inclination) == 1.0
+
+
+def test_uncontrolled_impact_density_integrates_to_one_and_stays_inside_the_inclination():
+    grid = synthetic_grid(cell_size=DEG)
+    inclination = math.radians(51.6)
+    p_cell = uncontrolled_impact_density(grid, inclination) * grid.cell_area()[:, None]
+    assert p_cell.sum() == pytest.approx(1.0, rel=1e-12)
+    assert p_cell[np.abs(grid.lat_centers()) > math.radians(52.0)].sum() == 0.0
+
+
+def test_runs_left_in_orbit_add_the_band_average_risk():
+    rho = 2e-5
+    grid = synthetic_grid(cell_size=DEG, rural_density=rho)
+    lat0, lon0 = 0.5 * DEG, 0.5 * DEG
+    landed = gaussian_impacts(20e3, 20e3, 300, lat0, lon0)
+    impacts = Impacts(landed.lat, landed.lon, landed.east, landed.north, lat0, lon0, 0.0,
+                      n_runs=400, inclination=math.radians(51.6))  # 100 runs never landed
+    report = assess_risk(impacts, impact_kde(impacts.east, impacts.north), grid, casualty_area=8.0)
+
+    # Uniform people everywhere: every run, landed or not, meets density rho.
+    assert report.expected_casualties == pytest.approx(rho * 8.0, rel=1e-9)
+    assert report.expected_casualties_uncontrolled == pytest.approx(0.25 * rho * 8.0, rel=1e-9)
+    assert report.gridded.expected_casualties + report.expected_casualties_uncontrolled == pytest.approx(
+        report.expected_casualties, rel=1e-9)
+
+
 # --- 97% containment region ------------------------------------------------------
 def region_and_fresh_coverage(draw, p=0.97, n=3000, seed=4):
     """Containment region from n draws (east, north), and the fraction of 20,000 fresh draws inside it."""
     east, north = draw(np.random.default_rng(seed), n)
     kde = impact_kde(east, north)
-    region = containment_region(kde, azimuth_nominal=0.0, p=p)  # along = north, cross = east
+    region = containment_region(kde, azimuth_nominal=0.0, p=p, n_grid=120)  # along = north, cross = east
     east_new, north_new = draw(np.random.default_rng(seed + 100), 20000)
     return region, float(np.mean(kde(np.vstack((east_new, north_new))) >= region.threshold))
 
@@ -226,7 +292,7 @@ def test_containment_region_grid_is_along_cross_track_for_any_heading():
     azimuth = math.radians(110.0)
     east = along * math.sin(azimuth) + cross * math.cos(azimuth)
     north = along * math.cos(azimuth) - cross * math.sin(azimuth)
-    region = containment_region(impact_kde(east, north), azimuth)
+    region = containment_region(impact_kde(east, north), azimuth, n_grid=120)
     i_peak, j_peak = np.unravel_index(np.argmax(region.density_grid), region.density_grid.shape)
     assert abs(region.along_grid[i_peak]) < 20e3 and abs(region.cross_grid[j_peak]) < 2e3
     assert np.ptp(region.along_grid) > 10 * np.ptp(region.cross_grid)
