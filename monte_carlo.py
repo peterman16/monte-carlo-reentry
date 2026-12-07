@@ -25,7 +25,6 @@ import time
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import asdict, dataclass, fields, replace
 from functools import partial
-from itertools import repeat
 from typing import Callable
 
 import numpy as np
@@ -47,9 +46,11 @@ SIGMA_DT_BURN_OFFSET = 1.0  # burn timing, normal [s]
 SIGMA_LN_BETA = 0.1  # ballistic coefficient, lognormal: sigma of ln(beta) [-]
 SIGMA_LN_DENSITY_FACTOR = 0.2  # density multiplier, lognormal: sigma of ln(factor) [-]
 
-# Each worker process loads its own copy of numpy, scipy and astropy (Windows spawns
-# fresh interpreters), a few hundred MB each: more than 4 can exhaust memory on an 8 GB machine.
-DEFAULT_WORKERS = min(4, os.cpu_count() or 1)
+# Serial by default: with the compiled flight (reentry_kernel.py) a run takes ~1.5 ms and a
+# breakup ~40 ms, while each worker process takes ~10 s to start (Windows spawns fresh
+# interpreters that import numpy, scipy, astropy and numba, a few hundred MB each; more than
+# 4 can exhaust memory on an 8 GB machine). Workers pay off only for batches of minutes.
+DEFAULT_WORKERS = 1
 
 P_LOW = 0.135  # lower percentile reported, the -3 sigma equivalent [%]
 P_HIGH = 99.865  # upper percentile reported, the +3 sigma equivalent [%]
@@ -201,30 +202,39 @@ def _fly_chunk(sampler: Sampler, nominal_params: Params, seeds: list[np.random.S
     return [_fly(sampler(np.random.default_rng(seed)), nominal) for seed in seeds]
 
 
-def run_batch(n: int, seed: int | list[int], sampler: Sampler = sample_params, nominal_params: Params | None = None,
-              workers: int = 1) -> list[Record]:
-    """Fly n runs, each with inputs drawn by sampler from its own random stream.
+def map_runs(n: int, seed: int | list[int], fly_chunk: Callable[[list[np.random.SeedSequence]], list],
+             workers: int = 1) -> list:
+    """Call fly_chunk on the n run seeds of SeedSequence(seed).spawn(n); one result per run, in run order.
 
-    Run k draws only from stream k of SeedSequence(seed).spawn(n), so a seed
-    reproduces a batch exactly, whichever process flies each run and however
-    many workers there are. With workers > 1 the runs are split into chunks
-    flown by a process pool; sampler must then be picklable (a module-level
-    function, or a functools.partial of one). Footprint offsets are measured
-    from the impact of nominal_params (default Params()).
+    fly_chunk takes a list of seeds and returns one result per seed, each drawn only
+    from its own seed's stream, so a seed reproduces a batch exactly, whichever
+    process flies each run and however many workers there are. With workers > 1
+    the runs are split into chunks flown by a process pool; fly_chunk must then be
+    picklable (a module-level function, or a functools.partial of one).
     """
-    nominal_params = Params() if nominal_params is None else nominal_params
     seeds = np.random.SeedSequence(seed).spawn(n)
     if workers <= 1:
-        return _fly_chunk(sampler, nominal_params, seeds)
+        return fly_chunk(seeds)
 
     n_chunks = min(n, 4 * workers)  # a few chunks per worker evens out slow runs
     chunks = [seeds[k::n_chunks] for k in range(n_chunks)]
     with ProcessPoolExecutor(max_workers=workers) as pool:
-        flown = list(pool.map(_fly_chunk, repeat(sampler), repeat(nominal_params), chunks))
-    records: list[Record | None] = [None] * n
-    for k, chunk_records in enumerate(flown):
-        records[k::n_chunks] = chunk_records
-    return records
+        flown = list(pool.map(fly_chunk, chunks))
+    results: list = [None] * n
+    for k, chunk_results in enumerate(flown):
+        results[k::n_chunks] = chunk_results
+    return results
+
+
+def run_batch(n: int, seed: int | list[int], sampler: Sampler = sample_params, nominal_params: Params | None = None,
+              workers: int = 1) -> list[Record]:
+    """Fly n runs, each with inputs drawn by sampler from its own random stream (map_runs).
+
+    With workers > 1, sampler must be picklable. Footprint offsets are measured
+    from the impact of nominal_params (default Params()).
+    """
+    nominal_params = Params() if nominal_params is None else nominal_params
+    return map_runs(n, seed, partial(_fly_chunk, sampler, nominal_params), workers)
 
 
 def _stats(values: np.ndarray) -> Stats:

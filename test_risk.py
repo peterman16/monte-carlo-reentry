@@ -14,13 +14,17 @@ from risk import (
     Impacts,
     Verdict,
     assess_risk,
+    casualty_area,
     cell_risk_kde,
     containment_region,
+    expected_casualties_from_runs,
     expected_casualties_gridded,
     expected_casualties_sample,
     fraction_of_time_below,
     impact_kde,
+    kde_density,
     intact_casualty_area,
+    run_expected_casualties,
     uncontrolled_impact_density,
     verdict,
 )
@@ -296,3 +300,31 @@ def test_containment_region_grid_is_along_cross_track_for_any_heading():
     i_peak, j_peak = np.unravel_index(np.argmax(region.density_grid), region.density_grid.shape)
     assert abs(region.along_grid[i_peak]) < 20e3 and abs(region.cross_grid[j_peak]) < 2e3
     assert np.ptp(region.along_grid) > 10 * np.ptp(region.cross_grid)
+
+
+# --- debris: many objects per run ---------------------------------------------------
+def test_casualty_area_of_any_object_matches_the_intact_formula():
+    assert casualty_area(0.25) == pytest.approx((0.5 + 0.6) ** 2)
+    assert intact_casualty_area() == casualty_area(AREA_VEHICLE)
+
+
+def test_run_casualties_sum_each_runs_fragments_and_count_runs_with_none():
+    run = np.array([0, 0, 2])
+    density_impact = np.array([1e-4, 2e-4, 3e-4])
+    area = np.array([2.0, 1.0, 4.0])
+    np.testing.assert_allclose(run_expected_casualties(run, density_impact, area, n_runs=4),
+                               [4e-4, 0.0, 1.2e-3, 0.0])
+
+
+def test_expected_casualties_from_runs_is_the_mean_and_its_standard_error():
+    run_casualties = np.array([1.0, 2.0, 3.0, 6.0])
+    expected, standard_error = expected_casualties_from_runs(run_casualties)
+    assert expected == pytest.approx(3.0)
+    assert standard_error == pytest.approx(np.std(run_casualties, ddof=1) / 2)
+
+
+def test_compiled_kernel_density_matches_scipy():
+    rng = np.random.default_rng(4)
+    kde = impact_kde(rng.normal(0, 5e3, 500), rng.normal(0, 1e3, 500) + 0.3 * rng.normal(0, 5e3, 500))
+    points = np.vstack((rng.normal(0, 8e3, 300), rng.normal(0, 3e3, 300)))
+    np.testing.assert_allclose(kde_density(kde, points), kde(points), rtol=1e-10)

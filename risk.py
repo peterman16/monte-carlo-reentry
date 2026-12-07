@@ -34,6 +34,7 @@ from dataclasses import dataclass
 from enum import Enum
 
 import numpy as np
+from numba import njit, prange
 from scipy.spatial import cKDTree
 from scipy.stats import gaussian_kde
 
@@ -50,13 +51,18 @@ N_SUB = 8  # most sub-points per cell side when averaging the impact density ove
 KDE_REACH = 5.0  # cells farther than this many kernel widths from every impact are skipped
 
 
-def intact_casualty_area(area_vehicle: float = AREA_VEHICLE, area_person: float = AREA_PERSON) -> float:
-    """A_c = (sqrt(A_vehicle) + sqrt(A_person))^2 [m^2] for one intact object.
+def casualty_area(area_object: float, area_person: float = AREA_PERSON) -> float:
+    """A_c = (sqrt(A_object) + sqrt(A_person))^2 [m^2] for one falling object.
 
-    The vehicle hits a person if their centers come closer than the sum of their
+    The object hits a person if their centers come closer than the sum of their
     half-widths, so the widths add: square object plus square person.
     """
-    return (math.sqrt(area_vehicle) + math.sqrt(area_person)) ** 2
+    return (math.sqrt(area_object) + math.sqrt(area_person)) ** 2
+
+
+def intact_casualty_area(area_vehicle: float = AREA_VEHICLE, area_person: float = AREA_PERSON) -> float:
+    """casualty_area of the intact vehicle [m^2]."""
+    return casualty_area(area_vehicle, area_person)
 
 
 class Verdict(Enum):
@@ -115,6 +121,33 @@ def expected_casualties_sample(density_impact: np.ndarray, casualty_area: float)
     standard_error = np.std(run_casualties, ddof=1) / np.sqrt(len(run_casualties))
 
     return float(expected_casualties), float(standard_error)
+
+
+def run_expected_casualties(run: np.ndarray, density_impact: np.ndarray, casualty_area: np.ndarray,
+                            n_runs: int) -> np.ndarray:
+    """Each run's expected casualties when a run drops many objects (debris): shape (n_runs,).
+
+    run:            which run each object came from (0 .. n_runs - 1).
+    density_impact: population density where each object landed [people/m^2].
+    casualty_area:  each object's A_c [m^2].
+
+    A run's casualties are the sum over its objects of density * A_c (objects are
+    far apart compared with A_c, so their casualty areas don't overlap). Runs that
+    dropped no objects count as zero.
+    """
+    return np.bincount(run, weights=density_impact * casualty_area, minlength=n_runs)
+
+
+def expected_casualties_from_runs(run_casualties: np.ndarray) -> tuple[float, float]:
+    """E_c and its standard error from each run's casualties.
+
+    The runs are the independent samples, not the objects: the pieces of one
+    breakup land together, so they are correlated.
+    """
+    if len(run_casualties) < 2:
+        raise ValueError("need at least 2 runs to estimate E_c and its standard error")
+    return (float(np.mean(run_casualties)),
+            float(np.std(run_casualties, ddof=1) / math.sqrt(len(run_casualties))))
 
 
 @dataclass
@@ -204,6 +237,32 @@ def impact_kde(east: np.ndarray, north: np.ndarray) -> gaussian_kde:
     return gaussian_kde(np.vstack((east, north)))
 
 
+@njit(cache=True, parallel=True)
+def _gaussian_sum(points: np.ndarray, dataset: np.ndarray, weights: np.ndarray, inv_cov: np.ndarray) -> np.ndarray:
+    """sum_i weights_i exp(-d_i^2 / 2) at each point, d_i the Mahalanobis distance to dataset point i (2D)."""
+    a, b, c = inv_cov[0, 0], inv_cov[0, 1], inv_cov[1, 1]
+    out = np.empty(points.shape[1])
+    for q in prange(points.shape[1]):
+        total = 0.0
+        for i in range(dataset.shape[1]):
+            dx, dy = points[0, q] - dataset[0, i], points[1, q] - dataset[1, i]
+            total += weights[i] * math.exp(-0.5 * (a * dx * dx + 2 * b * dx * dy + c * dy * dy))
+        out[q] = total
+    return out
+
+
+def kde_density(kde: gaussian_kde, points: np.ndarray) -> np.ndarray:
+    """kde(points), compiled: the same sum as gaussian_kde.evaluate, about 30x faster on large grids.
+
+    points has shape (2, m). Every kernel is summed (no cutoff), so it agrees with
+    scipy to rounding.
+    """
+    points = np.ascontiguousarray(points, dtype=float).reshape(2, -1)
+    norm = math.sqrt(np.linalg.det(2 * math.pi * kde.covariance))
+    return _gaussian_sum(points, np.ascontiguousarray(kde.dataset), np.ascontiguousarray(kde.weights),
+                         np.linalg.inv(kde.covariance)) / norm
+
+
 @dataclass
 class KdeRisk:
     p_casualty_max: float  # largest individual risk of anyone in the grid [-]
@@ -246,7 +305,8 @@ def cell_risk_kde(kde: gaussian_kde, lat_nominal: float, lon_nominal: float, gri
 
     lat_sub, lon_sub = grid.sub_points(i_cell, j_cell, n_sub)
     east_sub, north_sub = ls_offsets(lat_sub, lon_sub, lat_nominal, lon_nominal)
-    density_impact = kde(np.vstack((east_sub.ravel(), north_sub.ravel()))).reshape(east_sub.shape).mean(axis=1)
+    density_impact = kde_density(kde, np.vstack((east_sub.ravel(), north_sub.ravel()))).reshape(
+        east_sub.shape).mean(axis=1)
     p_casualty_cell[i_cell, j_cell] = density_impact * casualty_area
     return kde_risk_from_cells(p_casualty_cell, grid)
 
@@ -343,7 +403,7 @@ def _density_leave_one_out(kde: gaussian_kde) -> np.ndarray:
     """
     n = kde.n
     kernel_peak = 1 / (2 * math.pi * math.sqrt(np.linalg.det(kde.covariance)))
-    return (n * kde(kde.dataset) - kernel_peak) / (n - 1)
+    return (n * kde_density(kde, kde.dataset) - kernel_peak) / (n - 1)
 
 
 def containment_region(kde: gaussian_kde, azimuth_nominal: float, p: float = P_CONTAINMENT,
@@ -367,14 +427,14 @@ def containment_region(kde: gaussian_kde, azimuth_nominal: float, p: float = P_C
     cross_grid = np.linspace(cross.min() - margin[1], cross.max() + margin[1], n_grid)
     along_mesh, cross_mesh = np.meshgrid(along_grid, cross_grid, indexing="ij")
     east_mesh, north_mesh = ls_from_along_cross(along_mesh, cross_mesh, azimuth_nominal)
-    density_grid = kde(np.vstack((east_mesh.ravel(), north_mesh.ravel()))).reshape(along_mesh.shape)
+    density_grid = kde_density(kde, np.vstack((east_mesh.ravel(), north_mesh.ravel()))).reshape(along_mesh.shape)
 
     cell_area = (along_grid[1] - along_grid[0]) * (cross_grid[1] - cross_grid[0])
     return ContainmentRegion(
         p=p,
         threshold=threshold,
         area=float(np.count_nonzero(density_grid >= threshold) * cell_area),
-        p_samples=float(np.mean(kde(kde.dataset) >= threshold)),
+        p_samples=float(np.mean(kde_density(kde, kde.dataset) >= threshold)),
         along_grid=along_grid,
         cross_grid=cross_grid,
         density_grid=density_grid,

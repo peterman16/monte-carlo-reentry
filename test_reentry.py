@@ -1,12 +1,12 @@
 """Tests for reentry.py, written against its public seams:
-simulate(params), f(...) and main(argv) (the --check entry point).
+simulate(params), fly_from(...), f(...) and main(argv) (the --check entry point).
 """
 import math
 
 import numpy as np
 import pytest
 
-from reentry import REENTRY_X, Params, f, main, simulate
+from reentry import REENTRY_X, Params, earth_at_burn, f, fly_from, initial_state, main, simulate
 
 MU = 3.986004418e14
 R_EARTH = 6371e3
@@ -253,3 +253,72 @@ def test_f_accepts_many_states_at_once():
 
 def test_check_command_passes_and_returns_zero():
     assert main(["--check"]) == 0
+
+
+# --- fly_from: restarting a flight from any state (debris starts at breakup) ---
+def test_altitude_stop_ends_the_flight_at_that_altitude():
+    params = Params()
+    earth = earth_at_burn(params)
+    result = fly_from(params, earth, earth.t_tt_burn, initial_state(params), altitude_stop=80e3)
+
+    assert result.reached_altitude_stop
+    assert not result.impacted
+    assert result.altitude_hist[-1] == pytest.approx(80e3, abs=1.0)
+
+
+def test_continuing_from_a_stop_lands_where_the_whole_flight_lands():
+    params = Params()
+    earth = earth_at_burn(params)
+    upper = fly_from(params, earth, earth.t_tt_burn, initial_state(params), altitude_stop=80e3)
+    lower = fly_from(params, earth, upper.t_tt_hist[-1], upper.x_reentry_hist[:, -1])
+    whole = simulate(params)
+
+    assert lower.impacted
+    assert np.linalg.norm(lower.r_impact_BE_E - whole.r_impact_BE_E) < 50.0  # m
+    assert upper.dt_flight + lower.dt_flight == pytest.approx(whole.dt_flight, abs=0.1)
+
+
+def test_requested_times_are_in_the_history():
+    params = Params()
+    earth = earth_at_burn(params)
+    t_tt_extra = earth.t_tt_burn + np.array([12.345, 600.5, 1e9])  # the last is after the flight ends
+    result = fly_from(params, earth, earth.t_tt_burn, initial_state(params), t_tt_extra=t_tt_extra)
+
+    assert np.isin(t_tt_extra[:2], result.t_tt_hist).all()
+    assert result.t_tt_hist[-1] < t_tt_extra[2]
+
+
+def test_impact_speed_is_the_sea_level_terminal_velocity():
+    # Falling steadily: drag = gravity, rho0 v^2 / (2 beta) = g, so v = sqrt(2 beta g / rho0).
+    params = Params()
+    result = simulate(params)
+    g_surface = MU / R_EARTH**2
+    assert result.vmag_impact_BE__dE == pytest.approx(math.sqrt(2 * params.beta * g_surface / params.rho0), rel=0.05)
+
+
+# --- the compiled kernel (reentry_kernel.py) against scipy's RK45 ---------------
+@pytest.mark.parametrize("overrides", [
+    {},  # nominal
+    {"beta": 8.0},  # light: many short steps at terminal velocity
+    {"i": 0.0, "raan": 0.0, "arglat_burn": 0.0, "earth_rotation": False},
+    {"dvmag_burn": 0.0, "dt_max": 3000.0},  # stays in orbit, ends at dt_max
+])
+def test_compiled_kernel_matches_scipy_rk45(overrides):
+    compiled = simulate(Params(solver="numba", **overrides))
+    scipy_rk45 = simulate(Params(solver="RK45", **overrides))
+    assert compiled.impacted == scipy_rk45.impacted
+    assert np.linalg.norm(compiled.r_impact_BE_E - scipy_rk45.r_impact_BE_E) < 1e-2  # m
+    assert compiled.dt_flight == pytest.approx(scipy_rk45.dt_flight, abs=1e-5)  # s
+    assert compiled.peak_decel_g0 == pytest.approx(scipy_rk45.peak_decel_g0, rel=1e-9)
+    np.testing.assert_array_equal(compiled.t_tt_hist.size, scipy_rk45.t_tt_hist.size)  # same steps
+
+
+def test_compiled_kernel_stops_at_the_altitude_like_scipy():
+    results = []
+    for solver in ("numba", "RK45"):
+        params = Params(solver=solver)
+        earth = earth_at_burn(params)
+        results.append(fly_from(params, earth, earth.t_tt_burn, initial_state(params), altitude_stop=78e3))
+    compiled, scipy_rk45 = results
+    assert compiled.reached_altitude_stop and scipy_rk45.reached_altitude_stop
+    np.testing.assert_allclose(compiled.x_reentry_hist[:, -1], scipy_rk45.x_reentry_hist[:, -1], rtol=0, atol=1e-2)  # event time agrees to ~1e-7 s

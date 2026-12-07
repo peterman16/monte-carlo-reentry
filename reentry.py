@@ -30,6 +30,7 @@ import numpy as np
 from astropy.time import Time
 from scipy.integrate import solve_ivp
 
+import reentry_kernel
 from adapters.earth_orientation import C_EN_at, earth_orientation, t_tt_from_time
 from geo import R_EARTH, plot_coastlines
 
@@ -74,17 +75,19 @@ class Params:
     dt_max: float = 4 * 3600.0  # give up integrating this long after the burn [s]
     rtol: float = 1e-8  # solver relative tolerance [-]
     atol: float = 1e-3  # solver absolute tolerance, on m and m/s alike [m, m/s]
+    solver: str = "numba"  # "numba": compiled RK45 (reentry_kernel.py); else a solve_ivp method, e.g. "RK45"
 
 
 @dataclass
 class Result:
-    impacted: bool  # True if the run ended at the ground, not at dt_max
-    downrange: float  # Earth-fixed ground arc from burn point to final point [m]
-    dt_flight: float  # time from burn to end of run [s]
+    impacted: bool  # True if the run ended at the ground (not at dt_max or an altitude stop)
+    downrange: float  # Earth-fixed ground arc from the start (the burn, for simulate) to the final point [m]
+    dt_flight: float  # time from the start (the burn, for simulate) to the end of the run [s]
     peak_decel_g0: float  # max non-gravitational acceleration [g0]
     lat_impact: float  # geocentric latitude of the final point [rad]
     lon_impact: float  # longitude of the final point, east positive [rad]
     azimuth_impact: float  # ground-track heading arriving at the final point, from north toward east [rad]
+    vmag_impact_BE__dE: float  # speed relative to the ground (Earth-relative) at the final point [m/s]
     r_impact_BE_E: np.ndarray = field(repr=False)  # final position in E [m]
     t_tt_hist: np.ndarray = field(repr=False)  # [s past J2000 TT]
     x_reentry_hist: np.ndarray = field(repr=False)  # shape (REENTRY_X.SIZE, n)
@@ -93,6 +96,7 @@ class Result:
     vmag_hist_BN: np.ndarray = field(repr=False)  # inertial speed [m/s]
     lat_hist: np.ndarray = field(repr=False)  # geocentric latitude [rad]
     lon_hist: np.ndarray = field(repr=False)  # longitude [rad]
+    reached_altitude_stop: bool = False  # True if the run ended at fly_from's altitude_stop
 
 
 # ---------------------------------------------------------------------------
@@ -119,7 +123,7 @@ def f(t_tt: float, x_reentry: np.ndarray, params: Params, w_EN_N: np.ndarray) ->
     """
     r_BN_N = x_reentry[REENTRY_X.r_BN_N]
     v_BN_N = x_reentry[REENTRY_X.v_BN_N]
-    rmag_BN = np.linalg.norm(r_BN_N, axis=0)
+    rmag_BN = np.sqrt(np.sum(r_BN_N * r_BN_N, axis=0))  # np.linalg.norm, without its overhead
 
     # Exponential atmosphere: rho = rho0 * exp(-h / H), with h = |r| - R_EARTH.
     altitude = rmag_BN - R_EARTH
@@ -130,7 +134,7 @@ def f(t_tt: float, x_reentry: np.ndarray, params: Params, w_EN_N: np.ndarray) ->
 
     # Drag acts against the velocity relative to the co-rotating air.
     v_BE_N__dE = v_BN_N - _cross(w_EN_N, r_BN_N)
-    vmag_BE__dE = np.linalg.norm(v_BE_N__dE, axis=0)
+    vmag_BE__dE = np.sqrt(np.sum(v_BE_N__dE * v_BE_N__dE, axis=0))
     a_drag_N = -rho * vmag_BE__dE * v_BE_N__dE / (2 * params.beta)
 
     xdot_reentry = np.empty_like(x_reentry)
@@ -178,18 +182,87 @@ def initial_state(params: Params) -> np.ndarray:
     return x_reentry
 
 
-def _earth_at_burn(params: Params) -> tuple[float, np.ndarray, np.ndarray]:
-    """t_tt of the burn, C_EN at the burn, and w_EN_N for the flight."""
+@dataclass(frozen=True)
+class EarthAtBurn:
+    """Earth's orientation for one flight: E at the burn, then rotating about its z axis."""
+
+    t_tt_burn: float  # burn instant [s past J2000 TT]
+    C_burn_EN: np.ndarray  # C_EN at the burn
+    w_EN_N: np.ndarray  # Earth's angular velocity in N, zero with rotation off [rad/s]
+
+    def C_EN(self, t_tt: float | np.ndarray) -> np.ndarray:
+        """C_EN at t_tt (3x3), or at each of n instants (n x 3 x 3)."""
+        if not self.w_EN_N.any():  # rotation off: E stays where it was at the burn
+            return np.broadcast_to(self.C_burn_EN, np.shape(t_tt) + (3, 3))
+        return C_EN_at(self.C_burn_EN, np.asarray(t_tt) - self.t_tt_burn)
+
+
+def earth_at_burn(params: Params) -> EarthAtBurn:
+    """Earth's orientation at the (possibly late) burn of params, for the whole flight."""
     C_epoch_EN, w_EN_N = earth_orientation(params.epoch_burn)
     t_tt_burn = t_tt_from_time(params.epoch_burn) + params.dt_burn_offset
     if not params.earth_rotation:
-        return t_tt_burn, C_epoch_EN, np.zeros(3)
-    return t_tt_burn, C_EN_at(C_epoch_EN, params.dt_burn_offset), w_EN_N
+        return EarthAtBurn(t_tt_burn, C_epoch_EN, np.zeros(3))
+    return EarthAtBurn(t_tt_burn, C_EN_at(C_epoch_EN, params.dt_burn_offset), w_EN_N)
 
 
 def simulate(params: Params) -> Result:
-    t_tt_burn, C_burn_EN, w_EN_N = _earth_at_burn(params)
+    """Fly params from just after the deorbit burn to the ground (or dt_max)."""
+    earth = earth_at_burn(params)
+    return fly_from(params, earth, earth.t_tt_burn, initial_state(params))
 
+
+def fly_from(params: Params, earth: EarthAtBurn, t_tt_start: float, x_reentry_start: np.ndarray,
+             altitude_stop: float | None = None, t_tt_extra: np.ndarray | None = None) -> Result:
+    """Fly from any state until the ground, altitude_stop (falling through it) or dt_max after t_tt_start.
+
+    earth is the flight's Earth orientation (earth_at_burn of the parent flight), so
+    a fragment released partway through sees the same Earth as the vehicle it came
+    from. t_tt_extra: instants to include in the histories exactly (those inside
+    the flight), e.g. candidate breakup times. Downrange and dt_flight are measured
+    from t_tt_start.
+    """
+    w_EN_N = earth.w_EN_N
+    if params.solver == "numba":
+        sol = _solve_compiled(params, w_EN_N, t_tt_start, x_reentry_start, altitude_stop)
+    else:
+        sol = _solve_scipy(params, w_EN_N, t_tt_start, x_reentry_start, altitude_stop)
+    if sol.status == -1:
+        raise RuntimeError(f"Integration failed: {sol.message}")
+    impacted = sol.t_events[0].size > 0
+    reached_altitude_stop = altitude_stop is not None and sol.t_events[1].size > 0 and not impacted
+    return _result(params, earth, sol, impacted, reached_altitude_stop, t_tt_extra)
+
+
+class _CompiledSolution:
+    """The parts of solve_ivp's result that fly_from uses, from reentry_kernel.integrate."""
+
+    def __init__(self, t_tt_steps, x_reentry_steps, h_steps, Q_steps, status, event):
+        self.t = t_tt_steps
+        self.y = x_reentry_steps.T
+        self._h_steps, self._Q_steps, self._x_reentry_steps = h_steps, Q_steps, x_reentry_steps
+        self.status = status
+        self.message = "step size became too small" if status == reentry_kernel.STATUS_FAILED else ""
+        self.t_events = [np.array([t_tt_steps[-1]]) if event == k else np.empty(0)
+                         for k in (reentry_kernel.EVENT_GROUND, reentry_kernel.EVENT_STOP)]
+
+    def sol(self, t_tt):
+        t_tt = np.asarray(t_tt, dtype=float)
+        x_reentry = reentry_kernel.dense_many(self.t, self._x_reentry_steps, self._h_steps, self._Q_steps,
+                                              np.atleast_1d(t_tt))
+        return x_reentry[:, 0] if t_tt.ndim == 0 else x_reentry
+
+
+def _solve_compiled(params: Params, w_EN_N: np.ndarray, t_tt_start: float, x_reentry_start: np.ndarray,
+                    altitude_stop: float | None) -> _CompiledSolution:
+    return _CompiledSolution(*reentry_kernel.integrate(
+        float(t_tt_start), np.asarray(x_reentry_start, dtype=float), float(t_tt_start + params.dt_max),
+        params.rtol, params.atol, MU, R_EARTH, params.density_factor * params.rho0, params.scale_height,
+        params.beta, np.asarray(w_EN_N, dtype=float), math.nan if altitude_stop is None else float(altitude_stop)))
+
+
+def _solve_scipy(params: Params, w_EN_N: np.ndarray, t_tt_start: float, x_reentry_start: np.ndarray,
+                 altitude_stop: float | None):
     def rhs(t_tt, x_reentry):
         return f(t_tt, x_reentry, params, w_EN_N)
 
@@ -199,35 +272,46 @@ def simulate(params: Params) -> Result:
 
     ground.terminal = True
     ground.direction = -1
+    events = [ground]
+    if altitude_stop is not None:
+        def stop(t_tt, x_reentry):
+            return ground(t_tt, x_reentry) - altitude_stop
 
-    sol = solve_ivp(
+        stop.terminal = True
+        stop.direction = -1
+        events.append(stop)
+
+    return solve_ivp(
         rhs,
-        (t_tt_burn, t_tt_burn + params.dt_max),
-        initial_state(params),
-        method="RK45",
-        events=ground,
+        (t_tt_start, t_tt_start + params.dt_max),
+        x_reentry_start,
+        method=params.solver,
+        events=events,
         rtol=params.rtol,
         atol=params.atol,
         dense_output=True,
     )
-    if sol.status == -1:
-        raise RuntimeError(f"Integration failed: {sol.message}")
+
+
+def _result(params: Params, earth: EarthAtBurn, sol, impacted: bool, reached_altitude_stop: bool,
+            t_tt_extra: np.ndarray | None) -> Result:
+    """Histories and summary numbers of a solved flight."""
+    w_EN_N = earth.w_EN_N
 
     # Histories on the solver's own steps plus a fixed HIST_DT grid (dense output),
     # so ground-track quantities such as downrange don't depend on step size.
     t_tt_hist = np.union1d(sol.t, np.arange(sol.t[0], sol.t[-1], HIST_DT))
+    if t_tt_extra is not None:
+        t_tt_extra = np.asarray(t_tt_extra, dtype=float)
+        t_tt_hist = np.union1d(t_tt_hist, t_tt_extra[(t_tt_extra >= sol.t[0]) & (t_tt_extra <= sol.t[-1])])
     x_reentry_hist = sol.sol(t_tt_hist)
     x_reentry_hist[:, 0], x_reentry_hist[:, -1] = sol.y[:, 0], sol.y[:, -1]
-    dt_burn_hist = t_tt_hist - t_tt_burn
     r_hist_BN_N = x_reentry_hist[REENTRY_X.r_BN_N]
     v_hist_BN_N = x_reentry_hist[REENTRY_X.v_BN_N]
     altitude_hist = np.linalg.norm(r_hist_BN_N, axis=0) - R_EARTH
 
-    # Ground track in E. With rotation off, E stays where it was at the burn.
-    if params.earth_rotation:
-        C_hist_EN = C_EN_at(C_burn_EN, dt_burn_hist)  # (n, 3, 3)
-    else:
-        C_hist_EN = np.broadcast_to(C_burn_EN, (len(t_tt_hist), 3, 3))
+    # Ground track in E.
+    C_hist_EN = earth.C_EN(t_tt_hist)  # (n, 3, 3)
     r_hist_BE_E = np.einsum("nij,jn->in", C_hist_EN, r_hist_BN_N)
     u_hist_BE_E = r_hist_BE_E / np.linalg.norm(r_hist_BE_E, axis=0)
     lat_hist = np.arcsin(u_hist_BE_E[2])
@@ -238,14 +322,16 @@ def simulate(params: Params) -> Result:
     cos_step = np.sum(u_hist_BE_E[:, :-1] * u_hist_BE_E[:, 1:], axis=0)
     downrange_hist = R_EARTH * np.concatenate(([0.0], np.cumsum(np.arctan2(sin_step, cos_step))))
 
+    v_end_BE_N__dE = v_hist_BN_N[:, -1] - _cross(w_EN_N, r_hist_BN_N[:, -1])
     return Result(
-        impacted=sol.status == 1,
+        impacted=impacted,
         downrange=float(downrange_hist[-1]),
-        dt_flight=float(dt_burn_hist[-1]),
+        dt_flight=float(t_tt_hist[-1] - t_tt_hist[0]),
         peak_decel_g0=_peak_decel_g0(sol, t_tt_hist, altitude_hist, params, w_EN_N),
         lat_impact=float(lat_hist[-1]),
         lon_impact=float(lon_hist[-1]),
         azimuth_impact=_arrival_azimuth(u_hist_BE_E, altitude_hist),
+        vmag_impact_BE__dE=float(np.linalg.norm(v_end_BE_N__dE)),
         r_impact_BE_E=r_hist_BE_E[:, -1],
         t_tt_hist=t_tt_hist,
         x_reentry_hist=x_reentry_hist,
@@ -254,6 +340,7 @@ def simulate(params: Params) -> Result:
         vmag_hist_BN=np.linalg.norm(v_hist_BN_N, axis=0),
         lat_hist=lat_hist,
         lon_hist=lon_hist,
+        reached_altitude_stop=reached_altitude_stop,
     )
 
 
