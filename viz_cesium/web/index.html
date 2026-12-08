@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Reentry breakup sweep</title>
+<!-- CesiumJS from its CDN, pinned. Without a Cesium ion token (config.js) the imagery is the NaturalEarthII
+     set shipped with Cesium: no account needed. -->
+<script src="https://cesium.com/downloads/cesiumjs/releases/1.148.1/Build/Cesium/Cesium.js"></script>
+<link href="https://cesium.com/downloads/cesiumjs/releases/1.148.1/Build/Cesium/Widgets/widgets.css" rel="stylesheet">
+<link href="style.css" rel="stylesheet">
+</head>
+<body>
+<header>
+  <div class="title-row">
+    <h1>Breakup debris footprint</h1>
+    <button id="sunlight" type="button" aria-pressed="true">Sunlight: on</button>
+  </div>
+  <div id="hud">Loading…</div>
+</header>
+<main>
+  <section class="view">
+    <div id="trackView" class="cesium"></div>
+    <div class="caption">Following the vehicle</div>
+  </section>
+  <section class="view">
+    <div id="zoneView" class="cesium"></div>
+    <div class="caption">Over the landing zone</div>
+  </section>
+</main>
+<footer id="about"></footer>
+<!-- Optional: copy config.example.js to config.js and put an ion token in it. -->
+<script src="config.js" onerror="window.CESIUM_ION_TOKEN = ''"></script>
+<script src="sweep_data.js"></script>
+<script src="record.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
