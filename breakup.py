@@ -224,7 +224,7 @@ def print_natural(natural: DebrisRisk, debris: Debris, classes: tuple[FragmentCl
               f"limit {risk.LIMIT_P_CASUALTY:.0e}  {individual.value}")
     if natural.region is not None:
         print(f"  97% debris region: {natural.region.area / 1e6:,.0f} km^2 "
-              f"({natural.region.p_samples:.1%} of hazardous pieces inside)")
+              f"({natural.region.p_held_out:.1%} of hazardous pieces left out of it fall inside)")
 
 
 def print_sweep(sweep: Sweep, n: int) -> None:

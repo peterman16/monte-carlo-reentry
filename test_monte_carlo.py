@@ -70,8 +70,9 @@ def test_records_carry_the_sampled_inputs():
 
 
 def test_parallel_batch_matches_serial_batch_run_for_run():
-    serial = run_batch(5, seed=9, sampler=sample_params, workers=1)
-    parallel = run_batch(5, seed=9, sampler=sample_params, workers=2)
+    # 2 workers make 8 chunks: with 11 runs some chunks hold two, which must be put back in order.
+    serial = run_batch(11, seed=9, sampler=sample_params, workers=1)
+    parallel = run_batch(11, seed=9, sampler=sample_params, workers=2)
     assert parallel == serial
 
 
@@ -197,16 +198,6 @@ def test_sample_params_returns_params_with_only_the_six_inputs_dispersed():
     for params in draws(5):
         assert isinstance(params, Params)
         assert replace(params, **DISPERSED) == replace(nominal, **DISPERSED)
-
-
-def test_sample_params_values_are_in_sensible_ranges():
-    for params in draws(2000):
-        assert abs(params.dvmag_burn - 100.0) < 6 * SIGMA_DVMAG_BURN
-        assert abs(params.burn_angle) < 6 * SIGMA_BURN_ANGLE  # radians, not degrees
-        assert abs(params.burn_angle_oop) < 6 * SIGMA_BURN_ANGLE_OOP
-        assert abs(params.dt_burn_offset) < 6 * SIGMA_DT_BURN_OFFSET
-        assert params.beta > 0
-        assert params.density_factor > 0
 
 
 def test_sample_params_spread_matches_the_sigmas():

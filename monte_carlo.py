@@ -20,7 +20,6 @@ import argparse
 import csv
 import math
 import sys
-import os
 import time
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import asdict, dataclass, fields, replace
@@ -347,7 +346,7 @@ def plot(records: list[Record], summary: Summary, region: risk.ContainmentRegion
     along_ell = ell.center_along + a_axis * math.cos(ell.angle) - c_axis * math.sin(ell.angle)
     cross_ell = ell.center_cross + a_axis * math.sin(ell.angle) + c_axis * math.cos(ell.angle)
     label_ellipse = f"{ell.p_nominal:.0%} ellipse ({ell.p_empirical:.1%} of runs inside)"
-    label_region = f"{region.p:.0%} region ({region.p_samples:.1%} of runs inside)"
+    label_region = f"{region.p:.0%} region (holds {region.p_held_out:.1%} of runs left out of it)"
 
     fig, (ax1, ax2, ax3) = plt.subplots(1, 3, figsize=(18, 5.5))
 
@@ -420,10 +419,12 @@ def print_part450(region: risk.ContainmentRegion, ellipse: Ellipse, report: risk
                   population_label: str | None) -> None:
     """The Part 450 table: each value, its limit, and the verdict."""
     print("\nPart 450: intact vehicle, everyone unsheltered")
+    # verdict passes values under the limit: here more contained is better, so p goes in as the value.
     area_ellipse = math.pi * ellipse.semi_major * ellipse.semi_minor
     print(f"  {region.p:.0%} containment region (kernel density), 450.101(f): {region.area / 1e6:,.0f} km^2 "
-          f"(ellipse {area_ellipse / 1e6:,.0f} km^2); holds {region.p_samples:.1%} of runs, "
-          f"needs {region.p:.0%}  {risk.verdict(region.p, region.p_samples).value}")
+          f"(ellipse {area_ellipse / 1e6:,.0f} km^2); holds {region.p_held_out:.1%} "
+          f"+/- {region.p_held_out_se:.1%} of runs left out of it, needs {region.p:.0%}  "
+          f"{risk.verdict(region.p, region.p_held_out, region.p_held_out_se).value}")
     if report is None:
         print("  No population grid given (--population PATH): skipping the casualty numbers.")
         return

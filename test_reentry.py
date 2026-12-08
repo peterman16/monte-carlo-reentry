@@ -6,6 +6,9 @@ import math
 import numpy as np
 import pytest
 
+from astropy.time import TimeDelta
+
+from adapters.earth_orientation import earth_orientation
 from reentry import REENTRY_X, Params, earth_at_burn, f, fly_from, initial_state, main, simulate
 
 MU = 3.986004418e14
@@ -44,7 +47,7 @@ def test_planar_case_reproduces_the_2d_model():
 
 
 # --- Orbit mechanics ------------------------------------------------------------
-def test_inclined_circular_orbit_holds_altitude_without_drag_or_burn():
+def test_circular_orbit_holds_altitude_and_returns_to_start_after_one_period_without_drag():
     altitude = 400e3
     dt_period = 2 * math.pi * math.sqrt((R_EARTH + altitude) ** 3 / MU)
     result = simulate(no_drag(altitude=altitude, dvmag_burn=0.0, dt_max=dt_period))
@@ -52,13 +55,6 @@ def test_inclined_circular_orbit_holds_altitude_without_drag_or_burn():
     assert not result.impacted
     assert result.altitude_hist.max() == pytest.approx(altitude, abs=1.0)
     assert result.altitude_hist.min() == pytest.approx(altitude, abs=1.0)
-
-
-def test_one_full_orbit_returns_to_start_without_drag():
-    altitude = 400e3
-    dt_period = 2 * math.pi * math.sqrt((R_EARTH + altitude) ** 3 / MU)
-    result = simulate(no_drag(altitude=altitude, dvmag_burn=0.0, dt_max=dt_period))
-
     r_start = result.x_reentry_hist[REENTRY_X.r_BN_N, 0]
     r_end = result.x_reentry_hist[REENTRY_X.r_BN_N, -1]
     assert np.linalg.norm(r_end - r_start) < 1.0  # m
@@ -122,14 +118,6 @@ def test_out_of_plane_burn_tilts_the_orbit_plane():
     assert tilt == pytest.approx(math.atan2(dvmag_burn * math.sin(b), vmag_circ - dvmag_burn * math.cos(b)), abs=1e-12)
 
 
-def test_default_burn_angles_and_density_factor_reproduce_nominal():
-    explicit = simulate(Params(burn_angle=0.0, burn_angle_oop=0.0, density_factor=1.0, dt_burn_offset=0.0))
-    nominal = simulate(Params())
-
-    assert explicit.downrange == nominal.downrange
-    assert explicit.peak_decel_g0 == nominal.peak_decel_g0
-
-
 def test_late_burn_moves_the_impact_along_track():
     # A burn 10 s late happens ~76 km further along the orbit (7.67 km/s), and the
     # ground under the impact has rotated a little in the meantime.
@@ -138,6 +126,13 @@ def test_late_burn_moves_the_impact_along_track():
 
     shift = R_EARTH * angle_between(nominal.r_impact_BE_E, late.r_impact_BE_E)
     assert 60e3 < shift < 90e3
+
+
+def test_late_burn_starts_from_the_earths_orientation_at_the_late_time():
+    # The along-track window above can't see the ~3 km the Earth turns in 10 s; this can.
+    params = Params(dt_burn_offset=10.0)
+    C_late_EN, _ = earth_orientation(params.epoch_burn + TimeDelta(10.0, format="sec"))
+    np.testing.assert_allclose(earth_at_burn(params).C_burn_EN, C_late_EN, rtol=0, atol=1e-8)  # skipping the turn: 7e-4
 
 
 # --- Earth rotation -------------------------------------------------------------

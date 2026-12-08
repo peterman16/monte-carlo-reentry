@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 
 import risk
-from breakup import assess_debris_risk, ellipse_outline_lat_lon, sweep_times
+from breakup import assess_debris_risk, ellipse_outline_lat_lon, run_sweep, sweep_times
 from debris import FRAGMENT_CLASSES, Debris
 from geo import great_circle_distance
 from monte_carlo import Ellipse
@@ -87,3 +87,25 @@ def test_breakup_times_are_midpoints_of_the_flight_down_to_78_km():
     np.testing.assert_allclose(dt_breakups, np.array([0.5, 1.5, 2.5, 3.5]) / 4 * dt_to_78_km)
     assert np.isin(track.t_tt_hist[0] + dt_breakups, track.t_tt_hist).all()
     assert track.altitude_hist[-1] == pytest.approx(78e3, abs=1.0)
+
+
+def test_debris_region_holds_about_97_percent_of_hazardous_pieces(nominal):
+    rng = np.random.default_rng(1)
+    n = 400
+    lat = nominal.lat_impact + rng.normal(0, 0.3 * DEG, n)
+    lon = nominal.lon_impact + rng.normal(0, 0.1 * DEG, n)
+    debris = make_debris(run=np.arange(n), fragment_class=[ENGINE] * n, lat=lat, lon=lon)
+    result = assess_debris_risk(debris, uniform_grid(), nominal, Params().i, individual=False, region=True)
+    assert result.region is not None
+    assert result.region.p_held_out == pytest.approx(0.97, abs=4 * result.region.p_held_out_se)
+
+
+def test_sweep_e_c_averages_each_run_over_the_breakup_times(nominal):
+    sweep = run_sweep(Params(), nominal, uniform_grid(), n=3, n_times=2, seed=5, workers=1)
+    assert [point.dt_breakup for point in sweep.points] == sorted(point.dt_breakup for point in sweep.points)
+    assert sweep.points[0].fraction_early == 1.0  # the first time is well before any natural breakup
+    run_casualties = np.array([point.risk.run_casualties for point in sweep.points])  # [time][run]
+    expected, expected_se = risk.expected_casualties_from_runs(run_casualties.mean(axis=0))
+    assert sweep.expected_casualties == pytest.approx(expected)
+    assert sweep.expected_casualties_se == pytest.approx(expected_se)
+    assert sweep.expected_casualties > 0

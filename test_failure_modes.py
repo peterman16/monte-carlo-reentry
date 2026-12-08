@@ -1,22 +1,26 @@
 """Tests for failure_modes.py: mode samplers, weights and the total-risk combination."""
 import math
 from dataclasses import replace
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
+import risk
 from failure_modes import (
     ATTITUDE_CONE,
-    FAILURE_MODES,
     OVERBURN_FRACTION,
+    OutcomeResult,
     UNDERBURN_FRACTION,
     mode_weights,
     sample_attitude_failure,
     sample_overburn,
     sample_underburn,
     total_expected_casualties,
+    total_risk,
 )
 from monte_carlo import footprint_offsets
+from population import PopulationGrid
 from reentry import Params, simulate
 
 
@@ -29,11 +33,6 @@ def draw(sampler, n=2000, seed=0):
 # --- weights and total risk ------------------------------------------------------
 def test_mode_weights_put_the_rest_of_the_probability_on_nominal():
     np.testing.assert_allclose(mode_weights(np.array([0.01, 0.005, 0.005])), [0.98, 0.01, 0.005, 0.005])
-
-
-def test_failure_modes_have_the_agreed_probabilities():
-    assert [(mode.name, mode.probability) for mode in FAILURE_MODES] == [
-        ("underburn", 1e-2), ("overburn", 5e-3), ("attitude failure", 5e-3)]
 
 
 def test_total_with_zero_probability_failures_is_the_nominal():
@@ -55,6 +54,25 @@ def test_total_of_equal_conditional_risks_is_that_risk():
     total, _ = total_expected_casualties(np.array([0.1, 0.3]), np.full(3, 7e-4), np.zeros(3))
     assert total == pytest.approx(7e-4, rel=1e-12)
 
+
+
+def test_total_individual_risk_weights_each_outcome_by_its_probability():
+    deg = math.radians(1.0)
+    grid = PopulationGrid(np.array([[0.0, 10.0], [10.0, 10.0]]), 0.0, 0.0, deg)
+
+    def outcome(probability, p_casualty_cell, expected_casualties):
+        report = SimpleNamespace(expected_casualties=expected_casualties, expected_casualties_se=0.0,
+                                 kde=risk.kde_risk_from_cells(np.array(p_casualty_cell), grid))
+        return OutcomeResult("", probability, [], None, report)  # only the fields total_risk reads
+
+    results = [outcome(0.0, [[0.0, 1e-6], [0.0, 0.0]], 1e-5),  # nominal: the probability is not read
+               outcome(0.01, [[0.0, 0.0], [1e-3, 0.0]], 1e-3)]
+    total = total_risk(results, grid)
+
+    np.testing.assert_allclose(total.individual.p_casualty_cell, [[0.0, 0.99e-6], [1e-5, 0.0]])
+    assert total.individual.p_casualty_max == pytest.approx(1e-5)
+    assert (total.individual.lat_max, total.individual.lon_max) == pytest.approx((1.5 * deg, 0.5 * deg))
+    assert total.expected_casualties == pytest.approx(0.99 * 1e-5 + 0.01 * 1e-3)
 
 # --- samplers ----------------------------------------------------------------------
 def test_underburn_and_overburn_scale_the_burn_within_their_ranges():

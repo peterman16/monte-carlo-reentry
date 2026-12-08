@@ -46,6 +46,7 @@ AREA_PERSON = 0.36  # a standing person's projected area, 0.6 m x 0.6 m [m^2]
 LIMIT_EXPECTED_CASUALTIES = 1e-4  # collective public risk, 450.101(b)(1)(i) [casualties]
 LIMIT_P_CASUALTY = 1e-6  # individual public risk, 450.101(b)(2)(i) [-]
 P_CONTAINMENT = 0.97  # 450.101(f) [-]
+CONTAINMENT_FOLDS = 5  # cross-validation folds for the share of runs a region holds
 N_TOP_CELLS = 10  # population centers reported, 450.135(c)
 N_SUB = 8  # most sub-points per cell side when averaging the impact density over a cell
 KDE_REACH = 5.0  # cells farther than this many kernel widths from every impact are skipped
@@ -389,7 +390,8 @@ class ContainmentRegion:
     p: float  # fraction of impacts it is sized to hold [-]
     threshold: float  # density on its boundary [1/m^2]
     area: float  # [m^2]
-    p_samples: float  # fraction of the runs inside it [-]
+    p_held_out: float  # fraction of runs inside a region built without them [-]
+    p_held_out_se: float  # its standard error [-]
     along_grid: np.ndarray  # (n_grid,) along-track offsets [m]
     cross_grid: np.ndarray  # (n_grid,) cross-track offsets [m]
     density_grid: np.ndarray  # (n_grid, n_grid) density at (along_grid[i], cross_grid[j]) [1/m^2]
@@ -404,6 +406,25 @@ def _density_leave_one_out(kde: gaussian_kde) -> np.ndarray:
     n = kde.n
     kernel_peak = 1 / (2 * math.pi * math.sqrt(np.linalg.det(kde.covariance)))
     return (n * kde_density(kde, kde.dataset) - kernel_peak) / (n - 1)
+
+
+def _held_out_coverage(kde: gaussian_kde, p: float, n_folds: int = CONTAINMENT_FOLDS) -> tuple[float, float]:
+    """Fraction of runs inside a region built without them, and its standard error.
+
+    The region's threshold is sized from the runs themselves, so counting those
+    same runs gives p by construction and checks nothing. Here each run is scored
+    against the region of the other folds (k-fold cross-validation), as a new
+    impact would be.
+    """
+    n = kde.n
+    inside = np.zeros(n, dtype=bool)
+    for k in range(min(n_folds, n)):
+        held = np.arange(k, n, n_folds)
+        kde_rest = gaussian_kde(np.delete(kde.dataset, held, axis=1))
+        threshold = np.quantile(_density_leave_one_out(kde_rest), 1 - p)
+        inside[held] = kde_density(kde_rest, kde.dataset[:, held]) >= threshold
+    p_inside = float(np.mean(inside))
+    return p_inside, math.sqrt(p_inside * (1 - p_inside) / n)
 
 
 def containment_region(kde: gaussian_kde, azimuth_nominal: float, p: float = P_CONTAINMENT,
@@ -430,11 +451,13 @@ def containment_region(kde: gaussian_kde, azimuth_nominal: float, p: float = P_C
     density_grid = kde_density(kde, np.vstack((east_mesh.ravel(), north_mesh.ravel()))).reshape(along_mesh.shape)
 
     cell_area = (along_grid[1] - along_grid[0]) * (cross_grid[1] - cross_grid[0])
+    p_held_out, p_held_out_se = _held_out_coverage(kde, p)
     return ContainmentRegion(
         p=p,
         threshold=threshold,
         area=float(np.count_nonzero(density_grid >= threshold) * cell_area),
-        p_samples=float(np.mean(kde_density(kde, kde.dataset) >= threshold)),
+        p_held_out=p_held_out,
+        p_held_out_se=p_held_out_se,
         along_grid=along_grid,
         cross_grid=cross_grid,
         density_grid=density_grid,

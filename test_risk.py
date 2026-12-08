@@ -37,6 +37,8 @@ def test_casualty_area_known_answer():
     # (sqrt(5) + 0.6)^2 = 5 + 0.36 + 2 * sqrt(1.8)
     assert intact_casualty_area(5.0, 0.36) == pytest.approx(5.36 + 2 * math.sqrt(1.8), rel=1e-12)
     assert intact_casualty_area() == intact_casualty_area(AREA_VEHICLE, AREA_PERSON)
+    assert casualty_area(0.25) == pytest.approx((0.5 + 0.6) ** 2)  # any object, here a 0.5 m square
+    assert intact_casualty_area() == casualty_area(AREA_VEHICLE)
 
 
 def test_verdict_is_unsure_within_two_standard_errors_of_the_limit():
@@ -261,6 +263,24 @@ def test_runs_left_in_orbit_add_the_band_average_risk():
         report.expected_casualties, rel=1e-9)
 
 
+
+def test_runs_left_in_orbit_meet_only_the_people_inside_the_orbits_latitude_band():
+    count = np.zeros((180, 360))
+    count[90 + 20, :] = 1e6  # 20-21 deg N: inside the 51.6 deg band
+    count[90 + 70, :] = 1e6  # 70-71 deg N: outside it
+    grid = PopulationGrid(count, -90 * DEG, -180 * DEG, DEG)
+    landed = gaussian_impacts(20e3, 20e3, 300, 0.5 * DEG, 0.5 * DEG)  # at sea, nobody there
+    impacts = Impacts(landed.lat, landed.lon, landed.east, landed.north, 0.5 * DEG, 0.5 * DEG, 0.0,
+                      n_runs=400, inclination=math.radians(51.6))
+    only_inside = PopulationGrid(np.where(np.arange(180)[:, None] == 110, count, 0.0), -90 * DEG, -180 * DEG, DEG)
+
+    both = assess_risk(impacts, impact_kde(impacts.east, impacts.north), grid, casualty_area=8.0)
+    inside = assess_risk(impacts, impact_kde(impacts.east, impacts.north), only_inside, casualty_area=8.0)
+
+    assert inside.expected_casualties_uncontrolled > 0
+    assert both.expected_casualties_uncontrolled == pytest.approx(inside.expected_casualties_uncontrolled, rel=1e-12)
+    assert both.expected_casualties == pytest.approx(both.expected_casualties_uncontrolled, rel=1e-12)
+
 # --- 97% containment region ------------------------------------------------------
 def region_and_fresh_coverage(draw, p=0.97, n=3000, seed=4):
     """Containment region from n draws (east, north), and the fraction of 20,000 fresh draws inside it."""
@@ -268,7 +288,7 @@ def region_and_fresh_coverage(draw, p=0.97, n=3000, seed=4):
     kde = impact_kde(east, north)
     region = containment_region(kde, azimuth_nominal=0.0, p=p, n_grid=120)  # along = north, cross = east
     east_new, north_new = draw(np.random.default_rng(seed + 100), 20000)
-    return region, float(np.mean(kde(np.vstack((east_new, north_new))) >= region.threshold))
+    return region, float(np.mean(kde_density(kde, np.vstack((east_new, north_new))) >= region.threshold))
 
 
 def test_containment_region_of_a_normal_cloud_holds_p_of_new_impacts_and_matches_the_ellipse_area():
@@ -277,6 +297,9 @@ def test_containment_region_of_a_normal_cloud_holds_p_of_new_impacts_and_matches
         lambda rng, n: (rng.normal(0.0, sigma_cross, n), rng.normal(0.0, sigma_along, n)), p)
 
     assert p_fresh == pytest.approx(p, abs=0.01)
+    # Runs left out of the region are scored like new impacts: about p, and not p by construction.
+    assert region.p_held_out == pytest.approx(p_fresh, abs=3 * region.p_held_out_se)
+    assert region.p_held_out_se > 0
     k_squared = -2 * math.log(1 - p)
     assert region.area == pytest.approx(math.pi * k_squared * sigma_along * sigma_cross, rel=0.15)
 
@@ -303,11 +326,6 @@ def test_containment_region_grid_is_along_cross_track_for_any_heading():
 
 
 # --- debris: many objects per run ---------------------------------------------------
-def test_casualty_area_of_any_object_matches_the_intact_formula():
-    assert casualty_area(0.25) == pytest.approx((0.5 + 0.6) ** 2)
-    assert intact_casualty_area() == casualty_area(AREA_VEHICLE)
-
-
 def test_run_casualties_sum_each_runs_fragments_and_count_runs_with_none():
     run = np.array([0, 0, 2])
     density_impact = np.array([1e-4, 2e-4, 3e-4])
