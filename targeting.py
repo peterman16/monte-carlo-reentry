@@ -34,15 +34,37 @@ def miss_vector(angles: np.ndarray, params: Params, u_target_E: np.ndarray) -> n
     return R_EARTH * (u_impact_E - u_target_E)
 
 
-def target_params(lat_target: float, lon_target: float) -> tuple[Params, float]:
+def _arrives_ascending(params: Params) -> bool:
+    """True if the nominal arrives heading north of east-west (the ascending half of the orbit)."""
+    return math.cos(simulate(params).azimuth_impact) > 0
+
+
+def target_params(lat_target: float, lon_target: float, params: Params | None = None,
+                  ascending: bool | None = None) -> tuple[Params, float]:
     """Params whose nominal impact lands on (lat_target, lon_target) [rad], and the miss [m].
 
-    Starts the search from the Params() defaults. The target must be reachable:
-    its latitude within the orbit inclination.
+    Only raan and arglat_burn change; everything else comes from params (default
+    Params()). Most points can be reached on two passes: arriving heading
+    north-east-ish (ascending) or south-east-ish (descending). ascending=None takes
+    whichever the search finds from params' own angles; True or False insists on
+    one, trying other starting angles until it is found. The target must be
+    reachable: its latitude within the orbit inclination.
     """
-    params = Params()
+    params = Params() if params is None else params
     u_target_E = unit_vector_E(lat_target, lon_target)
-    angles_start = np.array([params.raan, params.arglat_burn])
-    solution = least_squares(miss_vector, angles_start, args=(params, u_target_E), x_scale=0.1, xtol=1e-12)
-    miss = float(np.linalg.norm(miss_vector(solution.x, params, u_target_E)))
-    return replace(params, raan=float(solution.x[0]), arglat_burn=float(solution.x[1])), miss
+    starts = [np.array([params.raan, params.arglat_burn])]
+    starts += [np.radians([raan, arglat]) for raan in range(0, 360, 30) for arglat in range(0, 360, 30)]
+    best: tuple[Params, float] | None = None
+    for angles_start in starts:
+        solution = least_squares(miss_vector, angles_start, args=(params, u_target_E), x_scale=0.1, xtol=1e-12)
+        candidate = replace(params, raan=float(solution.x[0]), arglat_burn=float(solution.x[1]))
+        miss = float(np.linalg.norm(miss_vector(solution.x, params, u_target_E)))
+        if ascending is not None and _arrives_ascending(candidate) != ascending:
+            continue
+        if best is None or miss < best[1]:
+            best = (candidate, miss)
+        if miss <= MISS_TOLERANCE:
+            break
+    if best is None:
+        raise ValueError("no solution arrives on the requested pass")
+    return best
