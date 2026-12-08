@@ -33,6 +33,27 @@ Trajectories aren't stored by the batch: the sample runs are re-simulated. Run k
 a batch draws only from stream k of `SeedSequence(seed).spawn(n)`, so replaying run k
 reproduces it exactly (tested in `test_globe.py`).
 
+## Breakup sweep animation
+
+```
+python viz_plotly/breakup_sweep.py                   # 200 m/s burn, landing off Florida
+python viz_plotly/breakup_sweep.py --target 32 -74.5 --dvmag 200 --frames 48 --n 30
+```
+
+It writes `viz_plotly/out/breakup_sweep.html` (about 6 MB, about 50 s to make).
+Each frame is one instant of the nominal reentry, showing:
+- the vehicle and the track it has flown
+- where the hazardous debris of `--n` dispersed flights would land if it broke up right then (`breakup.run_sweep`)
+- the 97% ellipse of that debris, and E_c given a breakup then
+
+The last frame is the natural breakup at 72–84 km. Press Play or drag the slider.
+
+The scenario arrives on the ascending pass from the Gulf of Mexico
+(`targeting.target_params(..., ascending=True)`). The default 200 m/s burn is twice
+the `reentry.py` default: the entry is steeper, so the debris tail is about 440 km
+instead of 1,400 km. The aim point (32°N, 74.5°W) is 370–690 km from the nearest coasts, so the
+natural-breakup debris stays at sea.
+
 ## Remove
 
 Delete this folder. Nothing else refers to it. `plotly` is listed only in
