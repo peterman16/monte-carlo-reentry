@@ -32,7 +32,7 @@ from scipy.integrate import solve_ivp
 
 import reentry_kernel
 from adapters.earth_orientation import C_EN_at, earth_orientation, t_tt_from_time
-from geo import R_EARTH, plot_coastlines
+from geo import R_EARTH, break_at_antimeridian, plot_coastlines
 
 MU = 3.986004418e14  # Earth gravitational parameter [m^3/s^2]
 G0 = 9.80665  # standard gravity, for reporting decelerations in g0 [m/s^2]
@@ -410,9 +410,7 @@ def plot(result: Result) -> None:
 
     dt_burn_hist = result.t_tt_hist - result.t_tt_hist[0]
     fig, (ax0, ax1, ax2) = plt.subplots(1, 3, figsize=(16, 4.5))
-    lon_deg = np.degrees(result.lon_hist)
-    # Break the line where the track wraps across +-180 deg longitude.
-    lon_deg = np.where(np.abs(np.diff(lon_deg, prepend=lon_deg[0])) > 180, np.nan, lon_deg)
+    lon_deg = break_at_antimeridian(np.degrees(result.lon_hist))
     ax0.plot(lon_deg, np.degrees(result.lat_hist))
     ax0.plot(np.degrees(result.lon_impact), np.degrees(result.lat_impact), "rx", markersize=10)
     ax0.set(xlim=(-180, 180), ylim=(-90, 90), xlabel="Longitude [deg]", ylabel="Latitude [deg]",

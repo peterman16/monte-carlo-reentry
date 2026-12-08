@@ -35,11 +35,11 @@ import numpy as np
 import risk
 from debris import FRAGMENT_CLASSES, FragmentClass, Debris, debris_from_runs, run_breakup_batch, run_breakup_sweep
 from failure_modes import LIMIT_EXPECTED_CASUALTIES_CONDITIONAL, POPULATION_PATH
-from geo import along_cross_from_ls, ls_offsets, plot_coastlines
+from geo import along_cross_from_ls, break_at_antimeridian, ls_offsets, plot_coastlines
 from monte_carlo import DEFAULT_WORKERS, Ellipse, containment_ellipse, footprint_lat_lon
 from population import PopulationGrid, load_gpw_asc
 from reentry import Params, Result, earth_at_burn, fly_from, initial_state, simulate
-from targeting import MISS_TOLERANCE, target_params
+from targeting import params_for_target_arg
 
 ALTITUDE_SWEEP_END = 78e3  # early breakups are swept from the burn to the nominal reaching this [m]
 MIN_FRAGMENTS_FOR_KDE = 3  # a class with fewer hazardous landed pieces adds no individual risk
@@ -185,23 +185,12 @@ def run_sweep(nominal_params: Params, nominal: Result, grid: PopulationGrid, n: 
 
 def ellipse_outline_lat_lon(ellipse: Ellipse, nominal: Result, n_points: int = 120) -> tuple[np.ndarray, np.ndarray]:
     """Latitude and longitude [rad] of points around a footprint ellipse (along/cross-track from nominal impact)."""
-    theta = np.linspace(0.0, 2 * math.pi, n_points)
-    a, b = ellipse.semi_major * np.cos(theta), ellipse.semi_minor * np.sin(theta)
-    c, s = math.cos(ellipse.angle), math.sin(ellipse.angle)
-    along = ellipse.center_along + a * c - b * s
-    cross = ellipse.center_cross + a * s + b * c
-    return footprint_lat_lon(along, cross, nominal)
+    return footprint_lat_lon(*ellipse.outline(n_points), nominal)
 
 
 # ---------------------------------------------------------------------------
 # Report
 # ---------------------------------------------------------------------------
-def _where(kde_risk: risk.KdeRisk) -> str:
-    if math.isnan(kde_risk.lat_max):
-        return ""
-    return f"at {math.degrees(kde_risk.lat_max):+.1f}, {math.degrees(kde_risk.lon_max):+.1f} deg"
-
-
 def print_natural(natural: DebrisRisk, debris: Debris, classes: tuple[FragmentClass, ...] = FRAGMENT_CLASSES) -> None:
     print(f"\nNatural breakup at 72-84 km: {debris.n_runs} flights, "
           f"{len(debris.run) // debris.n_runs} surviving pieces each (illustrative catalog), everyone unsheltered")
@@ -220,7 +209,7 @@ def print_natural(natural: DebrisRisk, debris: Debris, classes: tuple[FragmentCl
           f"limit {risk.LIMIT_EXPECTED_CASUALTIES:.0e}  {collective.value}")
     if natural.kde is not None:
         individual = risk.verdict(natural.kde.p_casualty_max, risk.LIMIT_P_CASUALTY)
-        print(f"  max P_c      {natural.kde.p_casualty_max:9.2e} {_where(natural.kde)}   "
+        print(f"  max P_c      {natural.kde.p_casualty_max:9.2e} {risk.where_max(natural.kde)}   "
               f"limit {risk.LIMIT_P_CASUALTY:.0e}  {individual.value}")
     if natural.region is not None:
         print(f"  97% debris region: {natural.region.area / 1e6:,.0f} km^2 "
@@ -277,8 +266,7 @@ def plot(debris: Debris, natural: DebrisRisk, sweep: Sweep | None, nominal: Resu
 
     if sweep is not None:
         fig, (ax0, ax1) = plt.subplots(1, 2, figsize=(16, 6), gridspec_kw={"width_ratios": [2, 1]})
-        lon_track = np.degrees(nominal.lon_hist)
-        lon_track = np.where(np.abs(np.diff(lon_track, prepend=lon_track[0])) > 180, np.nan, lon_track)
+        lon_track = break_at_antimeridian(np.degrees(nominal.lon_hist))
         ax0.plot(lon_track, np.degrees(nominal.lat_hist), color="tab:gray", linewidth=0.8, label="nominal ground track")
         colors = plt.cm.viridis(np.linspace(0, 1, len(sweep.points)))
         for point, color in zip(sweep.points, colors):
@@ -329,12 +317,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--no-plot", action="store_true", help="skip the plots")
     args = parser.parse_args(argv)
 
-    nominal_params = Params()
-    if args.target is not None:
-        nominal_params, miss = target_params(math.radians(args.target[0]), math.radians(args.target[1]))
-        if miss > MISS_TOLERANCE:
-            print(f"Could not reach the target: closest nominal impact misses by {miss / 1e3:,.1f} km")
-            return 1
+    nominal_params = params_for_target_arg(args.target)
+    if nominal_params is None:
+        return 1
     grid = load_gpw_asc(args.population)
     nominal = simulate(nominal_params)
 

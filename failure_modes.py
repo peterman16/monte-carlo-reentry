@@ -30,11 +30,11 @@ from typing import Protocol
 import numpy as np
 
 import risk
-from geo import plot_coastlines
+from geo import break_at_antimeridian, plot_coastlines
 from monte_carlo import DEFAULT_WORKERS, Record, impacts_from_records, run_batch, sample_params
 from population import PopulationGrid, load_gpw_asc
 from reentry import Params, simulate
-from targeting import MISS_TOLERANCE, target_params
+from targeting import params_for_target_arg
 
 P_UNDERBURN = 1e-2  # engine cuts off early, per flight [-] (illustrative)
 P_OVERBURN = 5e-3  # engine cuts off late, per flight [-] (illustrative)
@@ -189,12 +189,6 @@ def total_risk(results: list[OutcomeResult], grid: PopulationGrid) -> TotalRisk:
 # ---------------------------------------------------------------------------
 # Report
 # ---------------------------------------------------------------------------
-def _where(kde_risk: risk.KdeRisk) -> str:
-    if math.isnan(kde_risk.lat_max):
-        return ""
-    return f"at {math.degrees(kde_risk.lat_max):+6.1f}, {math.degrees(kde_risk.lon_max):+7.1f}"
-
-
 def print_report(results: list[OutcomeResult], total: TotalRisk) -> None:
     casualty_area = results[0].report.casualty_area
     print(f"\nFailure analysis: intact vehicle, A_c = {casualty_area:.2f} m^2, everyone unsheltered")
@@ -211,13 +205,13 @@ def print_report(results: list[OutcomeResult], total: TotalRisk) -> None:
             verdict = risk.verdict(report.expected_casualties, LIMIT_EXPECTED_CASUALTIES_CONDITIONAL,
                                    report.expected_casualties_se).value
         print(f"  {result.name:17s} {result.probability:7.4f} {result.impacts.fraction_landed:7.1%} {expected:>22s}  "
-              f"{limit:>6s}  {verdict:17s} {report.kde.p_casualty_max:9.2e} {_where(report.kde)}")
+              f"{limit:>6s}  {verdict:17s} {report.kde.p_casualty_max:9.2e} {risk.where_max(report.kde)}")
     collective = risk.verdict(total.expected_casualties, risk.LIMIT_EXPECTED_CASUALTIES, total.expected_casualties_se)
     individual = risk.verdict(total.individual.p_casualty_max, risk.LIMIT_P_CASUALTY)
     print(f"  {'TOTAL per flight':17s} {1.0:7.4f} {'':7s} "
           f"{total.expected_casualties:9.2e} +- {total.expected_casualties_se:8.2e}  "
           f"{risk.LIMIT_EXPECTED_CASUALTIES:6.0e}  {collective.value}")
-    print(f"  Max individual P_c per flight {total.individual.p_casualty_max:9.2e} {_where(total.individual)}  "
+    print(f"  Max individual P_c per flight {total.individual.p_casualty_max:9.2e} {risk.where_max(total.individual)}  "
           f"limit {risk.LIMIT_P_CASUALTY:.0e}  {individual.value}")
     print("  'landed' is the share of runs down within the simulated time; the rest reenter uncontrolled later.")
 
@@ -227,8 +221,7 @@ def plot(results: list[OutcomeResult], nominal_params: Params) -> None:
 
     nominal = simulate(nominal_params)
     fig, ax = plt.subplots(figsize=(13, 6.5))
-    track_lon_deg = np.degrees(nominal.lon_hist)
-    track_lon_deg = np.where(np.abs(np.diff(track_lon_deg, prepend=track_lon_deg[0])) > 180, np.nan, track_lon_deg)
+    track_lon_deg = break_at_antimeridian(np.degrees(nominal.lon_hist))
     ax.plot(track_lon_deg, np.degrees(nominal.lat_hist), color="tab:gray", linewidth=0.8, label="nominal ground track")
     for result in results:
         ax.scatter(np.degrees(result.impacts.lon), np.degrees(result.impacts.lat), s=4, alpha=0.6,
@@ -258,12 +251,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--no-plot", action="store_true", help="skip the plot")
     args = parser.parse_args(argv)
 
-    nominal_params = Params()
-    if args.target is not None:
-        nominal_params, miss = target_params(math.radians(args.target[0]), math.radians(args.target[1]))
-        if miss > MISS_TOLERANCE:
-            print(f"Could not reach the target: closest nominal impact misses by {miss / 1e3:,.1f} km")
-            return 1
+    nominal_params = params_for_target_arg(args.target)
+    if nominal_params is None:
+        return 1
     grid = load_gpw_asc(args.population)
 
     dt_wall_start = time.perf_counter()

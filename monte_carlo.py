@@ -29,11 +29,11 @@ from typing import Callable
 import numpy as np
 
 import risk
-from geo import along_cross_from_ls, lat_lon_from_ls, ls_from_along_cross, ls_offsets, plot_coastlines
+from geo import along_cross_from_ls, break_at_antimeridian, lat_lon_from_ls, ls_from_along_cross, ls_offsets, plot_coastlines
 from population import load_gpw_asc
 from reentry import Params, Result, simulate
 from risk import P_CONTAINMENT
-from targeting import MISS_TOLERANCE, target_params
+from targeting import params_for_target_arg
 
 # ---------------------------------------------------------------------------
 # Dispersions: one sigma of each uncertain input (SI units)
@@ -142,6 +142,13 @@ class Ellipse:
     angle: float  # semi-major axis direction, from along-track toward cross-track [rad]
     p_nominal: float  # containment probability it was sized for [-]
     p_empirical: float  # fraction of the sampled impacts actually inside [-]
+
+    def outline(self, n_points: int = 200) -> tuple[np.ndarray, np.ndarray]:
+        """Along- and cross-track offsets [m] of n_points around the ellipse."""
+        theta = np.linspace(0.0, 2 * math.pi, n_points)
+        a, b = self.semi_major * np.cos(theta), self.semi_minor * np.sin(theta)
+        c, s = math.cos(self.angle), math.sin(self.angle)
+        return self.center_along + a * c - b * s, self.center_cross + a * s + b * c
 
 
 @dataclass
@@ -341,10 +348,7 @@ def plot(records: list[Record], summary: Summary, region: risk.ContainmentRegion
 
     impacted = [r for r in records if r.impacted]
     ell = summary.containment
-    theta = np.linspace(0, 2 * math.pi, 200)
-    a_axis, c_axis = ell.semi_major * np.cos(theta), ell.semi_minor * np.sin(theta)
-    along_ell = ell.center_along + a_axis * math.cos(ell.angle) - c_axis * math.sin(ell.angle)
-    cross_ell = ell.center_cross + a_axis * math.sin(ell.angle) + c_axis * math.cos(ell.angle)
+    along_ell, cross_ell = ell.outline()
     label_ellipse = f"{ell.p_nominal:.0%} ellipse ({ell.p_empirical:.1%} of runs inside)"
     label_region = f"{region.p:.0%} region (holds {region.p_held_out:.1%} of runs left out of it)"
 
@@ -353,8 +357,7 @@ def plot(records: list[Record], summary: Summary, region: risk.ContainmentRegion
     # Impact footprint on the map: longitude/latitude with coastlines.
     lat_deg = np.degrees([r.lat_impact for r in impacted])
     lon_deg = np.degrees([r.lon_impact for r in impacted])
-    track_lon_deg = np.degrees(nominal.lon_hist)
-    track_lon_deg = np.where(np.abs(np.diff(track_lon_deg, prepend=track_lon_deg[0])) > 180, np.nan, track_lon_deg)
+    track_lon_deg = break_at_antimeridian(np.degrees(nominal.lon_hist))
     ax1.plot(track_lon_deg, np.degrees(nominal.lat_hist), color="tab:gray", linewidth=0.8, label="nominal ground track")
     ax1.scatter(lon_deg, lat_deg, s=3, alpha=0.5, label="impacts")
     lat_ell, lon_ell = footprint_lat_lon(along_ell, cross_ell, nominal)
@@ -441,8 +444,7 @@ def print_part450(region: risk.ContainmentRegion, ellipse: Ellipse, report: risk
               f"(runs still in orbit after the simulated time)")
     print(f"  Collective E_c, kernel density  {report.kde.expected_casualties:9.2e}  (smoothed)")
     kde = report.kde
-    where = (f"at {math.degrees(kde.lat_max):+.2f}, {math.degrees(kde.lon_max):+.2f} deg"
-             if not math.isnan(kde.lat_max) else "(nobody within reach)")
+    where = risk.where_max(kde)
     individual = risk.verdict(kde.p_casualty_max, risk.LIMIT_P_CASUALTY)
     print(f"  Max individual P_c              {kde.p_casualty_max:9.2e}  {where}  "
           f"limit {risk.LIMIT_P_CASUALTY:.0e}  {individual.value}")
@@ -468,12 +470,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--no-plot", action="store_true", help="skip the plots")
     args = parser.parse_args(argv)
 
-    nominal_params = Params()
-    if args.target is not None:
-        nominal_params, miss = target_params(math.radians(args.target[0]), math.radians(args.target[1]))
-        if miss > MISS_TOLERANCE:
-            print(f"Could not reach the target: closest nominal impact misses by {miss / 1e3:,.1f} km")
-            return 1
+    nominal_params = params_for_target_arg(args.target)
+    if nominal_params is None:
+        return 1
     nominal = simulate(nominal_params)
     print(f"Nominal impact: {math.degrees(nominal.lat_impact):+.3f} deg lat, {math.degrees(nominal.lon_impact):+.3f} deg lon")
 

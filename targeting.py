@@ -39,6 +39,17 @@ def _arrives_ascending(params: Params) -> bool:
     return math.cos(simulate(params).azimuth_impact) > 0
 
 
+def params_for_target_arg(target_deg) -> Params | None:
+    """Params() aimed at a --target LAT LON [deg] (Params() itself if None); None, with a message, if out of reach."""
+    if target_deg is None:
+        return Params()
+    params, miss = target_params(math.radians(target_deg[0]), math.radians(target_deg[1]))
+    if miss > MISS_TOLERANCE:
+        print(f"Could not reach the target: closest nominal impact misses by {miss / 1e3:,.1f} km")
+        return None
+    return params
+
+
 def target_params(lat_target: float, lon_target: float, params: Params | None = None,
                   ascending: bool | None = None) -> tuple[Params, float]:
     """Params whose nominal impact lands on (lat_target, lon_target) [rad], and the miss [m].

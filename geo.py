@@ -76,6 +76,12 @@ def ls_from_along_cross(along, cross, azimuth: float):
             along * np.cos(azimuth) - cross * np.sin(azimuth))
 
 
+def break_at_antimeridian(lon_deg: np.ndarray) -> np.ndarray:
+    """Longitudes [deg] of a track with nan where it wraps across +-180 deg, so a plotted line breaks there."""
+    lon_deg = np.asarray(lon_deg, dtype=float)
+    return np.where(np.abs(np.diff(lon_deg, prepend=lon_deg[0])) > 180, np.nan, lon_deg)
+
+
 def load_coastlines(path: Path = COASTLINE_PATH) -> list[np.ndarray]:
     """Coastline polylines, each an (n, 2) array of [longitude, latitude] in degrees."""
     with open(path, encoding="utf-8") as file:

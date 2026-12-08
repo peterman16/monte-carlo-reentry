@@ -273,6 +273,13 @@ class KdeRisk:
     p_casualty_cell: np.ndarray  # (n_lat, n_lon) individual risk in each cell, 0 where not evaluated [-]
 
 
+def where_max(kde_risk: KdeRisk) -> str:
+    """Where the largest individual risk is, for a report line."""
+    if math.isnan(kde_risk.lat_max):
+        return "(nobody within reach)"
+    return f"at {math.degrees(kde_risk.lat_max):+.2f}, {math.degrees(kde_risk.lon_max):+.2f} deg"
+
+
 def cell_risk_kde(kde: gaussian_kde, lat_nominal: float, lon_nominal: float, grid: PopulationGrid,
                   casualty_area: float) -> KdeRisk:
     """Individual risk P_c = (impact density averaged over the cell) * A_c for each populated cell.
@@ -441,8 +448,7 @@ def containment_region(kde: gaussian_kde, azimuth_nominal: float, p: float = P_C
     threshold = float(np.quantile(_density_leave_one_out(kde), 1 - p))
 
     along, cross = along_cross_from_ls(kde.dataset[0], kde.dataset[1], azimuth_nominal)
-    turn = np.array([[math.sin(azimuth_nominal), math.cos(azimuth_nominal)],
-                     [math.cos(azimuth_nominal), -math.sin(azimuth_nominal)]])  # (east, north) -> (along, cross)
+    turn = np.array(along_cross_from_ls(np.array([1.0, 0.0]), np.array([0.0, 1.0]), azimuth_nominal))  # (e, n) -> (a, c)
     margin = 4 * np.sqrt(np.diag(turn @ kde.covariance @ turn.T))
     along_grid = np.linspace(along.min() - margin[0], along.max() + margin[0], n_grid)
     cross_grid = np.linspace(cross.min() - margin[1], cross.max() + margin[1], n_grid)
