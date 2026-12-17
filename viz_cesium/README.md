@@ -92,6 +92,18 @@ How it works:
 page reads the same settings from its URL, so change the URL to match. The script
 exits when the video is written.
 
+## Risk chart
+
+`risk_chart.py` draws the E_c given breakup against time from the same
+`web/sweep_data.js`, styled like the video:
+
+```
+python viz_cesium/risk_chart.py                      # writes out/ec_given_breakup.png
+```
+
+Each dot is one breakup time (its dispersed flights scored against population);
+the line is a moving average, since one time has few flights.
+
 ## Remove
 
 Delete this folder. Nothing else refers to it.
