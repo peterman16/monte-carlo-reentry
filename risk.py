@@ -6,7 +6,7 @@ the casualty area A_c around them.
 
   Collective risk, 450.101(b)(1)(i):  E_c = E[population density at impact] * A_c <= 1e-4
   Individual risk, 450.101(b)(2)(i):  P_c(x) = (impact probability per m^2 at x) * A_c <= 1e-6
-  Containment, 450.101(f):            the region holding 97% of impacts
+  Containment, 450.133:               the region holding 97% of impacts
 
 E_c is computed three ways, as cross-checks:
   sample   the Monte Carlo average of density(impact) * A_c, with its standard error
@@ -45,7 +45,7 @@ AREA_VEHICLE = 5.0  # intact vehicle's projected area [m^2]
 AREA_PERSON = 0.36  # a standing person's projected area, 0.6 m x 0.6 m [m^2]
 LIMIT_EXPECTED_CASUALTIES = 1e-4  # collective public risk, 450.101(b)(1)(i) [casualties]
 LIMIT_P_CASUALTY = 1e-6  # individual public risk, 450.101(b)(2)(i) [-]
-P_CONTAINMENT = 0.97  # 450.101(f) [-]
+P_CONTAINMENT = 0.97  # 450.133 [-]
 CONTAINMENT_FOLDS = 5  # cross-validation folds for the share of runs a region holds
 N_TOP_CELLS = 10  # population centers reported, 450.135(c)
 N_SUB = 8  # most sub-points per cell side when averaging the impact density over a cell

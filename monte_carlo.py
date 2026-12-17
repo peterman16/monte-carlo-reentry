@@ -424,7 +424,7 @@ def print_part450(region: risk.ContainmentRegion, ellipse: Ellipse, report: risk
     print("\nPart 450: intact vehicle, everyone unsheltered")
     # verdict passes values under the limit: here more contained is better, so p goes in as the value.
     area_ellipse = math.pi * ellipse.semi_major * ellipse.semi_minor
-    print(f"  {region.p:.0%} containment region (kernel density), 450.101(f): {region.area / 1e6:,.0f} km^2 "
+    print(f"  {region.p:.0%} containment region (kernel density), 450.133: {region.area / 1e6:,.0f} km^2 "
           f"(ellipse {area_ellipse / 1e6:,.0f} km^2); holds {region.p_held_out:.1%} "
           f"+/- {region.p_held_out_se:.1%} of runs left out of it, needs {region.p:.0%}  "
           f"{risk.verdict(region.p, region.p_held_out, region.p_held_out_se).value}")

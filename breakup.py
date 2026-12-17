@@ -4,7 +4,7 @@ Two analyses on top of the usual dispersions (debris.py flies the pieces):
 
   natural breakup  every reentry ends in breakup at 72-84 km, so the debris replaces the
                    intact vehicle: E_c <= 1e-4, max individual P_c <= 1e-6, and the 97%
-                   region of hazardous debris (450.101(f)).
+                   region of hazardous debris (450.133).
   early breakup    a failure breaks the vehicle up at time t after the burn. At each t
                    along the reentry: the debris footprint, its 97% ellipse and E_c given
                    breakup then. With t uniform over the flight, the mode's conditional
