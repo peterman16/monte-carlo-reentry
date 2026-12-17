@@ -11,7 +11,7 @@ whole flight runs as machine code instead of ~600-2000 Python calls of f per run
     step's dense output, by bisection to scipy's brentq tolerance (4 eps (1 + |t|)).
 
 Results match scipy to within the solver tolerance, not bit for bit (sums are taken
-in a different order); test_reentry.py pins them together.
+in a different order); tests/test_reentry.py pins them together.
 
 Layout and frames as reentry.py: state REENTRY_X (r_BN_N, v_BN_N) in N, w_EN_N is
 Earth's angular velocity in N, the atmosphere co-rotates with E.

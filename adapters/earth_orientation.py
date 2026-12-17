@@ -14,7 +14,7 @@ error is tens of metres on the ground at most.
 
 Fast propagation: precession, nutation and polar motion change by well under
 0.01 arcsec over a reentry, so during flight E is rotated about its own z axis
-at W_EARTH from the exact C_EN at the burn. adapters/test_earth_orientation.py
+at W_EARTH from the exact C_EN at the burn. tests/test_earth_orientation.py
 pins this against a full astropy transform one hour later.
 """
 from __future__ import annotations
