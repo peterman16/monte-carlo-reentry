@@ -7,10 +7,10 @@ Step 3 adds the 97% containment region and, with a population grid, the
 14 CFR Part 450 risk numbers (risk.py).
 
 Run:
-    python monte_carlo.py                  1000 runs, seed 42, plots
-    python monte_carlo.py --n 200 --seed 7 --no-plot
-    python monte_carlo.py --population data/gpw_v4_population_count_rev11_2020_15_min.asc
-    python monte_carlo.py --target -25 134 --population ...   aim the nominal somewhere else
+    reentry-mc                1000 runs, seed 42, plots
+    reentry-mc --n 200 --seed 7 --no-plot
+    reentry-mc --population data/gpw_v4_population_count_rev11_2020_15_min.asc
+    reentry-mc --target -25 134 --population ...   aim the nominal somewhere else
 
 Names follow gnc-conventions v1.1 (docs/gnc-conventions/CONVENTIONS.md).
 """
@@ -28,12 +28,12 @@ from typing import Callable
 
 import numpy as np
 
-import risk
-from geo import along_cross_from_ls, break_at_antimeridian, lat_lon_from_ls, ls_from_along_cross, ls_offsets, plot_coastlines
-from population import load_gpw_asc
-from reentry import Params, Result, simulate
-from risk import P_CONTAINMENT
-from targeting import params_for_target_arg
+from reentry_mc import risk
+from reentry_mc.geo import along_cross_from_ls, break_at_antimeridian, lat_lon_from_ls, ls_from_along_cross, ls_offsets, plot_coastlines
+from reentry_mc.population import load_gpw_asc
+from reentry_mc.reentry import Params, Result, simulate
+from reentry_mc.risk import P_CONTAINMENT
+from reentry_mc.targeting import params_for_target_arg
 
 # ---------------------------------------------------------------------------
 # Dispersions: one sigma of each uncertain input (SI units)

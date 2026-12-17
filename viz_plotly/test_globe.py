@@ -9,9 +9,9 @@ import pytest
 pytest.importorskip("plotly")
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from globe import DECIMALS_M, build_figure_3d, build_figure_map, outcomes_to_show, position_E, replay_runs  # noqa: E402
-from monte_carlo import run_batch, sample_params  # noqa: E402
-from geo import R_EARTH  # noqa: E402
-from reentry import Params, simulate  # noqa: E402
+from reentry_mc.monte_carlo import run_batch, sample_params  # noqa: E402
+from reentry_mc.geo import R_EARTH  # noqa: E402
+from reentry_mc.reentry import Params, simulate  # noqa: E402
 
 
 def test_replayed_runs_are_the_same_runs_as_the_batch():

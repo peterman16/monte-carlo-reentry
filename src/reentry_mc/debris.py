@@ -28,8 +28,8 @@ from functools import partial
 
 import numpy as np
 
-from monte_carlo import map_runs, sample_params
-from reentry import REENTRY_X, EarthAtBurn, Params, earth_at_burn, fly_from, initial_state
+from reentry_mc.monte_carlo import map_runs, sample_params
+from reentry_mc.reentry import REENTRY_X, EarthAtBurn, Params, earth_at_burn, fly_from, initial_state
 
 VEHICLE_MASS = 2000.0  # [kg] (illustrative); with beta = 300 kg/m^2 and 5 m^2 this is C_D = 1.33
 ALTITUDE_BREAKUP = (72e3, 84e3)  # natural breakup altitude, uniform [m]

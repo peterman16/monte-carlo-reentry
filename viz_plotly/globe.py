@@ -30,10 +30,9 @@ import contourpy
 import numpy as np
 import plotly.graph_objects as go
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))  # the project root
-import risk  # noqa: E402
-from geo import R_EARTH, load_coastlines  # noqa: E402
-from monte_carlo import (  # noqa: E402
+from reentry_mc import risk
+from reentry_mc.geo import R_EARTH, load_coastlines
+from reentry_mc.monte_carlo import (
     DEFAULT_WORKERS,
     Record,
     Sampler,
@@ -42,8 +41,8 @@ from monte_carlo import (  # noqa: E402
     run_batch,
     sample_params,
 )
-from reentry import Params, Result, simulate  # noqa: E402
-from targeting import MISS_TOLERANCE, target_params  # noqa: E402
+from reentry_mc.reentry import Params, Result, simulate
+from reentry_mc.targeting import MISS_TOLERANCE, target_params
 
 OUT_PATH = Path(__file__).resolve().parent / "out" / "globe.html"
 COLORS = {"nominal": "#1f77b4", "underburn": "#ff7f0e", "overburn": "#2ca02c", "attitude failure": "#d62728"}
@@ -78,7 +77,7 @@ def outcomes_to_show(nominal_params: Params, seed: int, n: int, n_trajectories: 
     """The nominal batch and, with failures, one batch per failure mode (same seeds as failure_modes.py)."""
     batches: list[tuple[str, Sampler, int | list[int]]] = [("nominal", partial(sample_params, nominal=nominal_params), seed)]
     if failures:
-        from failure_modes import FAILURE_MODES
+        from reentry_mc.failure_modes import FAILURE_MODES
 
         batches += [(mode.name, partial(mode.sampler, nominal=nominal_params), [seed, k])
                     for k, mode in enumerate(FAILURE_MODES, 1)]

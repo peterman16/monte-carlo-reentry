@@ -19,8 +19,8 @@ Everyone is unsheltered. Pieces still in orbit at dt_max are spread over the orb
 latitude band, as in risk.py. The fragment catalog is illustrative (debris.py).
 
 Run:
-    python breakup.py                                Point Nemo
-    python breakup.py --target 28.5 -81.4 --n 200 --sweep-n 30 --times 8
+    reentry-breakup                                Point Nemo
+    reentry-breakup --target 28.5 -81.4 --n 200 --sweep-n 30 --times 8
 """
 from __future__ import annotations
 
@@ -32,14 +32,14 @@ from dataclasses import dataclass
 
 import numpy as np
 
-import risk
-from debris import FRAGMENT_CLASSES, FragmentClass, Debris, debris_from_runs, run_breakup_batch, run_breakup_sweep
-from failure_modes import LIMIT_EXPECTED_CASUALTIES_CONDITIONAL, POPULATION_PATH
-from geo import along_cross_from_ls, break_at_antimeridian, ls_offsets, plot_coastlines
-from monte_carlo import DEFAULT_WORKERS, Ellipse, containment_ellipse, footprint_lat_lon
-from population import PopulationGrid, load_gpw_asc
-from reentry import Params, Result, earth_at_burn, fly_from, initial_state, simulate
-from targeting import params_for_target_arg
+from reentry_mc import risk
+from reentry_mc.debris import FRAGMENT_CLASSES, FragmentClass, Debris, debris_from_runs, run_breakup_batch, run_breakup_sweep
+from reentry_mc.failure_modes import LIMIT_EXPECTED_CASUALTIES_CONDITIONAL, POPULATION_PATH
+from reentry_mc.geo import along_cross_from_ls, break_at_antimeridian, ls_offsets, plot_coastlines
+from reentry_mc.monte_carlo import DEFAULT_WORKERS, Ellipse, containment_ellipse, footprint_lat_lon
+from reentry_mc.population import PopulationGrid, load_gpw_asc
+from reentry_mc.reentry import Params, Result, earth_at_burn, fly_from, initial_state, simulate
+from reentry_mc.targeting import params_for_target_arg
 
 ALTITUDE_SWEEP_END = 78e3  # early breakups are swept from the burn to the nominal reaching this [m]
 MIN_FRAGMENTS_FOR_KDE = 3  # a class with fewer hazardous landed pieces adds no individual risk

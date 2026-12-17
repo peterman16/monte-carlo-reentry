@@ -32,14 +32,13 @@ import numpy as np
 from astropy import units as u
 from astropy.time import Time
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))  # the project root
-from breakup import POPULATION_PATH, assess_debris_risk, ellipse_outline_lat_lon, run_sweep, sweep_times  # noqa: E402
-from debris import debris_from_runs, run_breakup_batch  # noqa: E402
-from geo import along_cross_from_ls, ls_offsets  # noqa: E402
-from monte_carlo import Ellipse, containment_ellipse  # noqa: E402
-from population import PopulationGrid, load_gpw_asc  # noqa: E402
-from reentry import Params, Result, simulate  # noqa: E402
-from targeting import MISS_TOLERANCE, target_params  # noqa: E402
+from reentry_mc.breakup import POPULATION_PATH, assess_debris_risk, ellipse_outline_lat_lon, run_sweep, sweep_times
+from reentry_mc.debris import debris_from_runs, run_breakup_batch
+from reentry_mc.geo import along_cross_from_ls, ls_offsets
+from reentry_mc.monte_carlo import Ellipse, containment_ellipse
+from reentry_mc.population import PopulationGrid, load_gpw_asc
+from reentry_mc.reentry import Params, Result, simulate
+from reentry_mc.targeting import MISS_TOLERANCE, target_params
 
 OUT_PATH = Path(__file__).resolve().parent / "web" / "sweep_data.js"
 # Atlantic, 500 km east-north-east of St. Augustine, Florida: as close as the natural-breakup

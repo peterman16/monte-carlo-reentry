@@ -4,8 +4,8 @@ from dataclasses import replace
 
 import pytest
 
-from reentry import Params, simulate
-from targeting import MISS_TOLERANCE, target_params
+from reentry_mc.reentry import Params, simulate
+from reentry_mc.targeting import MISS_TOLERANCE, target_params
 
 TARGET_LAT, TARGET_LON = math.radians(30.5), math.radians(-77.0)  # Atlantic, off Florida
 

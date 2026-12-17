@@ -70,14 +70,14 @@ Needs Python 3.12 or newer. Tested on Windows and, in CI, on Linux.
 ```bash
 git clone https://github.com/peterman16/monte-carlo-reentry.git
 cd monte-carlo-reentry
-python -m pip install -r requirements-dev.txt   # or requirements.txt without pytest
+python -m pip install -e ".[dev]"   # editable install, plus pytest
 
-python reentry.py              # one nominal reentry: prints results and plots
-python -m pytest               # the test suite (about 30 s)
+reentry-flight                      # one nominal reentry: prints results and plots
+python -m pytest                    # the test suite (about 30 s)
 ```
 
-The visualizations need `plotly` and, for the video recorder, `imageio-ffmpeg`. Their tests are
-skipped without them.
+Install editable (`-e`): the package finds `data/` in the repo. For the visualizations, use
+`".[dev,viz]"`, which adds `plotly` and `imageio-ffmpeg`; their tests are skipped without them.
 
 The population grid and coastlines are committed in `data/`, so nothing else needs downloading.
 
@@ -85,23 +85,24 @@ The population grid and coastlines are committed in `data/`, so nothing else nee
 
 ```bash
 # Monte Carlo: 1,000 runs aimed at Point Nemo, with Part 450 risk against world population
-python monte_carlo.py --population data/gpw_v4_population_count_rev11_2020_15_min.asc
+reentry-mc --population data/gpw_v4_population_count_rev11_2020_15_min.asc
 
 # Aim somewhere else (--target LAT LON in degrees)
-python monte_carlo.py --target -25 134 --population data/gpw_v4_population_count_rev11_2020_15_min.asc
+reentry-mc --target -25 134 --population data/gpw_v4_population_count_rev11_2020_15_min.asc
 
 # Failure modes and the total risk of a flight (about 20 s)
-python failure_modes.py
+reentry-failures
 
 # Natural breakup into debris, plus early breakups swept along the reentry (about 30 s)
-python breakup.py
+reentry-breakup
 
 # Solve for the orbit and burn timing that put the nominal impact on a point
-python tools/target_impact.py --lat -48.8767 --lon -123.3933
+reentry-target --lat -48.8767 --lon -123.3933
 ```
 
-The batch scripts (`monte_carlo.py`, `failure_modes.py`, `breakup.py`) all take `--n`, `--seed`,
-`--target`, `--population` and `--no-plot`; `--help` lists the rest. Batches run serially by default;
+The batch commands (`reentry-mc`, `reentry-failures`, `reentry-breakup`) all take `--n`, `--seed`,
+`--target`, `--population` and `--no-plot`; `--help` lists the rest. Each command is also a
+module: `reentry-mc` is `python -m reentry_mc.monte_carlo`. Batches run serially by default;
 `--workers N` uses N processes, which only pays off for batches of minutes.
 
 The visualizations have their own instructions: [`viz_plotly/README.md`](viz_plotly/README.md) and
@@ -109,19 +110,26 @@ The visualizations have their own instructions: [`viz_plotly/README.md`](viz_plo
 
 ## Layout
 
-| Path | What's in it |
+The simulation is one package, `src/reentry_mc/`:
+
+| Module | What's in it |
 |---|---|
 | `reentry.py` | Equations of motion, `simulate` and `fly_from`, the nominal scenario |
 | `reentry_kernel.py` | The compiled RK45 flight (Numba) |
-| `targeting.py`, `tools/target_impact.py` | Aiming the nominal impact |
+| `targeting.py`, `target_impact.py` | Aiming the nominal impact |
 | `monte_carlo.py` | Dispersions, batches, footprint statistics |
 | `risk.py`, `population.py`, `geo.py` | Casualty risk, population grids, geometry and coastlines |
 | `failure_modes.py` | Deorbit-burn failure modes and total flight risk |
 | `debris.py`, `breakup.py` | Fragment catalog, breakup and debris risk |
 | `adapters/` | astropy time and Earth orientation, behind this repo's conventions |
-| `viz_plotly/`, `viz_cesium/` | Optional visualizations; nothing else imports them |
-| `data/` | Population grid and coastlines, with sources in [`data/README.md`](data/README.md) |
+
+Around it:
+
+| Path | What's in it |
+|---|---|
 | `tests/` | The test suite; the visualizations keep their tests in their own folders |
+| `viz_plotly/`, `viz_cesium/` | Optional visualizations; they import the package, and nothing imports them |
+| `data/` | Population grid and coastlines, with sources in [`data/README.md`](data/README.md) |
 | `ROADMAP.md` | What's done and what's next |
 
 ## Conventions

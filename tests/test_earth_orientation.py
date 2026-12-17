@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 from astropy.time import Time, TimeDelta
 
-from adapters.earth_orientation import (
+from reentry_mc.adapters.earth_orientation import (
     W_EARTH,
     C_EN_at,
     R3,

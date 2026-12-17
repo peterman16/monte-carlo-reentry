@@ -4,13 +4,13 @@ import math
 import numpy as np
 import pytest
 
-import risk
-from breakup import assess_debris_risk, ellipse_outline_lat_lon, run_sweep, sweep_times
-from debris import FRAGMENT_CLASSES, Debris
-from geo import great_circle_distance
-from monte_carlo import Ellipse
-from population import PopulationGrid
-from reentry import Params, simulate
+from reentry_mc import risk
+from reentry_mc.breakup import assess_debris_risk, ellipse_outline_lat_lon, run_sweep, sweep_times
+from reentry_mc.debris import FRAGMENT_CLASSES, Debris
+from reentry_mc.geo import great_circle_distance
+from reentry_mc.monte_carlo import Ellipse
+from reentry_mc.population import PopulationGrid
+from reentry_mc.reentry import Params, simulate
 
 DEG = math.radians(1.0)
 ENGINE, INSULATION = 0, 6  # catalog indices

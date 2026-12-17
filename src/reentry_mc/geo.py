@@ -20,7 +20,8 @@ from pathlib import Path
 import numpy as np
 
 R_EARTH = 6371e3  # mean Earth radius [m]
-COASTLINE_PATH = Path(__file__).resolve().parent / "data" / "ne_110m_coastline.geojson"
+# data/ is at the repo root (src/reentry_mc/ is two levels down): install with `pip install -e .`
+COASTLINE_PATH = Path(__file__).resolve().parents[2] / "data" / "ne_110m_coastline.geojson"
 
 
 def wrap_lon(lon):

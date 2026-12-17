@@ -9,9 +9,9 @@ import pytest
 pytest.importorskip("plotly")
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from breakup_sweep import TARGET_DEG, build_animation, scenario, sweep_frames  # noqa: E402
-from population import PopulationGrid  # noqa: E402
-from reentry import simulate  # noqa: E402
-from targeting import MISS_TOLERANCE  # noqa: E402
+from reentry_mc.population import PopulationGrid  # noqa: E402
+from reentry_mc.reentry import simulate  # noqa: E402
+from reentry_mc.targeting import MISS_TOLERANCE  # noqa: E402
 
 DEG = math.radians(1.0)
 

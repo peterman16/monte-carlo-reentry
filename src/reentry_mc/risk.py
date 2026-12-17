@@ -38,8 +38,8 @@ from numba import njit, prange
 from scipy.spatial import cKDTree
 from scipy.stats import gaussian_kde
 
-from geo import R_EARTH, along_cross_from_ls, ls_from_along_cross, ls_offsets
-from population import PopulationGrid
+from reentry_mc.geo import R_EARTH, along_cross_from_ls, ls_from_along_cross, ls_offsets
+from reentry_mc.population import PopulationGrid
 
 AREA_VEHICLE = 5.0  # intact vehicle's projected area [m^2]
 AREA_PERSON = 0.36  # a standing person's projected area, 0.6 m x 0.6 m [m^2]

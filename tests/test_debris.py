@@ -4,7 +4,7 @@ import math
 import numpy as np
 import pytest
 
-from debris import (
+from reentry_mc.debris import (
     ALTITUDE_BREAKUP,
     DVMAG_BREAKUP_MAX,
     FRAGMENT_CLASSES,
@@ -22,7 +22,7 @@ from debris import (
     run_breakup_sweep,
     sample_fragment_dispersions,
 )
-from reentry import Params, earth_at_burn, fly_from, initial_state, simulate
+from reentry_mc.reentry import Params, earth_at_burn, fly_from, initial_state, simulate
 
 ONE_CLASS = (FragmentClass("whole vehicle", 1, VEHICLE_MASS, Params().beta, 5.0),)
 

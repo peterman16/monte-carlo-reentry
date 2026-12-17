@@ -6,9 +6,9 @@ import math
 import numpy as np
 import pytest
 
-from geo import R_EARTH, lat_lon_from_ls
-from population import City, PopulationGrid, load_gpw_asc, synthetic_grid
-from risk import (
+from reentry_mc.geo import R_EARTH, lat_lon_from_ls
+from reentry_mc.population import City, PopulationGrid, load_gpw_asc, synthetic_grid
+from reentry_mc.risk import (
     AREA_PERSON,
     AREA_VEHICLE,
     Impacts,

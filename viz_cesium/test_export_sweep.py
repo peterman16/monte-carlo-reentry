@@ -8,8 +8,8 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from export_sweep import OUTLINE_POINTS, TARGET_DEG, aligned, scenario, sweep_data  # noqa: E402
-from population import PopulationGrid  # noqa: E402
-from reentry import simulate  # noqa: E402
+from reentry_mc.population import PopulationGrid  # noqa: E402
+from reentry_mc.reentry import simulate  # noqa: E402
 
 DEG = math.radians(1.0)
 
@@ -51,7 +51,7 @@ def test_vehicle_samples_run_from_the_burn_to_the_impact(data):
 
 def test_another_burn_epoch_still_reaches_the_target():
     from astropy.time import Time
-    from targeting import MISS_TOLERANCE
+    from reentry_mc.targeting import MISS_TOLERANCE
 
     epoch_burn = Time("2026-12-02T15:00:00", scale="utc")
     params, miss = scenario(math.radians(TARGET_DEG[0]), math.radians(TARGET_DEG[1]), 200.0, epoch_burn)

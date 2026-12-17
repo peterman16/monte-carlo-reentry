@@ -6,8 +6,8 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-import risk
-from failure_modes import (
+from reentry_mc import risk
+from reentry_mc.failure_modes import (
     ATTITUDE_CONE,
     OVERBURN_FRACTION,
     OutcomeResult,
@@ -19,9 +19,9 @@ from failure_modes import (
     total_expected_casualties,
     total_risk,
 )
-from monte_carlo import footprint_offsets
-from population import PopulationGrid
-from reentry import Params, simulate
+from reentry_mc.monte_carlo import footprint_offsets
+from reentry_mc.population import PopulationGrid
+from reentry_mc.reentry import Params, simulate
 
 
 def draw(sampler, n=2000, seed=0):

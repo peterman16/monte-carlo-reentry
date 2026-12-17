@@ -15,7 +15,7 @@ from typing import Sequence
 
 import numpy as np
 
-from geo import R_EARTH, great_circle_distance, wrap_lon
+from reentry_mc.geo import R_EARTH, great_circle_distance, wrap_lon
 
 
 @dataclass

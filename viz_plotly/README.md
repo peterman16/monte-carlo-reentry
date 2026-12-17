@@ -1,13 +1,13 @@
 # viz_plotly: interactive globe of a Monte Carlo batch
 
-An optional, self-contained visualization. It imports the simulation
+An optional, self-contained visualization. It imports the `reentry_mc` package
 (`monte_carlo`, `risk`, `geo`, `reentry`, `targeting`, and `failure_modes` with
 `--failures`), but nothing outside this folder imports it.
 
 ## Use
 
 ```
-pip install -r viz_plotly/requirements.txt
+pip install -e ".[viz]"                         # once, from the repo root
 python viz_plotly/globe.py                       # nominal batch at Point Nemo
 python viz_plotly/globe.py --failures            # add the step 3b failure modes
 python viz_plotly/globe.py --target 28.5 -81.4 --n 500 --trajectories 50
@@ -56,6 +56,6 @@ natural-breakup debris stays at sea.
 
 ## Remove
 
-Delete this folder. Nothing else refers to it. `plotly` is listed only in
-`viz_plotly/requirements.txt`, so uninstall it separately if you want
+Delete this folder and its entry in `testpaths` in `pyproject.toml`. `plotly` is
+in the `viz` extra there too; uninstall it separately if you want
 (`pip uninstall plotly`).

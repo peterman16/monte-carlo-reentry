@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from geo import (
+from reentry_mc.geo import (
     R_EARTH,
     along_cross_from_ls,
     great_circle_distance,
@@ -14,7 +14,7 @@ from geo import (
     ls_from_along_cross,
     ls_offsets,
 )
-from monte_carlo import footprint_offsets
+from reentry_mc.monte_carlo import footprint_offsets
 
 
 def test_point_one_degree_north_is_due_north():

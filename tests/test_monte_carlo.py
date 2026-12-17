@@ -8,7 +8,7 @@ from dataclasses import replace
 import numpy as np
 import pytest
 
-from monte_carlo import (
+from reentry_mc.monte_carlo import (
     SIGMA_BURN_ANGLE,
     SIGMA_BURN_ANGLE_OOP,
     SIGMA_DT_BURN_OFFSET,
@@ -20,7 +20,7 @@ from monte_carlo import (
     sample_params,
     summarize,
 )
-from reentry import R_EARTH, Params, simulate
+from reentry_mc.reentry import R_EARTH, Params, simulate
 
 
 def nominal_sampler(rng):

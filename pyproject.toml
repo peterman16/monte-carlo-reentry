@@ -1,3 +1,7 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
 [project]
 name = "monte-carlo-reentry"
 version = "0.1.0"
@@ -7,8 +11,6 @@ license = "MIT"
 license-files = ["LICENSE"]
 authors = [{ name = "Peter Schmitt" }]
 requires-python = ">=3.12"
-# Scripts, not an installable package: install with `pip install -r requirements.txt`.
-# Keep these in step with requirements.txt.
 dependencies = [
     "numpy>=2.2",
     "scipy>=1.15",
@@ -21,8 +23,18 @@ dependencies = [
 dev = ["pytest>=8.3"]
 viz = ["plotly>=6.0", "imageio-ffmpeg"]
 
+[project.scripts]
+reentry-flight = "reentry_mc.reentry:main"
+reentry-mc = "reentry_mc.monte_carlo:main"
+reentry-failures = "reentry_mc.failure_modes:main"
+reentry-breakup = "reentry_mc.breakup:main"
+reentry-target = "reentry_mc.target_impact:main"
+
 [project.urls]
 Write-up = "https://schmittpictures.com/aerospace/monte-carlo-reentry/"
+
+[tool.setuptools.packages.find]
+where = ["src"]
 
 # Naming lint settings from docs/gnc-conventions/lint/pyproject_snippet.toml (gnc-conventions v1.1).
 # The authoritative check is docs/gnc-conventions/lint/check_names.py.
@@ -44,4 +56,4 @@ ignore = [
 
 [tool.pytest.ini_options]
 testpaths = ["tests", "viz_plotly", "viz_cesium"]
-pythonpath = ["."]
+pythonpath = ["src"]

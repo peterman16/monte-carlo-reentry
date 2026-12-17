@@ -8,8 +8,8 @@ import pytest
 
 from astropy.time import TimeDelta
 
-from adapters.earth_orientation import earth_orientation
-from reentry import REENTRY_X, Params, earth_at_burn, f, fly_from, initial_state, main, simulate
+from reentry_mc.adapters.earth_orientation import earth_orientation
+from reentry_mc.reentry import REENTRY_X, Params, earth_at_burn, f, fly_from, initial_state, main, simulate
 
 MU = 3.986004418e14
 R_EARTH = 6371e3

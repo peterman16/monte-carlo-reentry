@@ -13,8 +13,8 @@ The probabilities are ILLUSTRATIVE, not reliability data: the right order of
 magnitude for a new vehicle, which 450.131 makes use conservative values.
 
 Run:
-    python failure_modes.py                       Point Nemo, 1000 runs per mode
-    python failure_modes.py --target 28.5 -81.4 --n 500
+    reentry-failures                       Point Nemo, 1000 runs per mode
+    reentry-failures --target 28.5 -81.4 --n 500
 """
 from __future__ import annotations
 
@@ -29,12 +29,12 @@ from typing import Protocol
 
 import numpy as np
 
-import risk
-from geo import break_at_antimeridian, plot_coastlines
-from monte_carlo import DEFAULT_WORKERS, Record, impacts_from_records, run_batch, sample_params
-from population import PopulationGrid, load_gpw_asc
-from reentry import Params, simulate
-from targeting import params_for_target_arg
+from reentry_mc import risk
+from reentry_mc.geo import break_at_antimeridian, plot_coastlines
+from reentry_mc.monte_carlo import DEFAULT_WORKERS, Record, impacts_from_records, run_batch, sample_params
+from reentry_mc.population import PopulationGrid, load_gpw_asc
+from reentry_mc.reentry import Params, simulate
+from reentry_mc.targeting import params_for_target_arg
 
 P_UNDERBURN = 1e-2  # engine cuts off early, per flight [-] (illustrative)
 P_OVERBURN = 5e-3  # engine cuts off late, per flight [-] (illustrative)
@@ -43,7 +43,8 @@ UNDERBURN_FRACTION = (0.5, 0.95)  # burn magnitude as a fraction of nominal, uni
 OVERBURN_FRACTION = (1.05, 1.3)  # [-]
 ATTITUDE_CONE = math.radians(30.0)  # burn direction uniform within this half-angle of the nominal [rad]
 LIMIT_EXPECTED_CASUALTIES_CONDITIONAL = 1e-3  # per failure mode, 450.101(c) [casualties]
-POPULATION_PATH = Path(__file__).resolve().parent / "data" / "gpw_v4_population_count_rev11_2020_15_min.asc"
+# data/ is at the repo root (src/reentry_mc/ is two levels down): install with `pip install -e .`
+POPULATION_PATH = Path(__file__).resolve().parents[2] / "data" / "gpw_v4_population_count_rev11_2020_15_min.asc"
 MIN_RUNS_FOR_KDE = 3  # fewer landed runs than this: no kernel density, only uncontrolled spread
 
 class ModeSampler(Protocol):

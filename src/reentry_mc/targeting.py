@@ -4,8 +4,8 @@ Two unknowns (where the orbit plane sits, and where on the orbit the burn
 happens) for two targets (impact latitude and longitude). Everything else in
 the starting Params, including epoch_burn, is kept.
 
-Used by tools/target_impact.py (prints values for the reentry.py defaults) and
-by monte_carlo.py --target (retargets one batch without editing defaults).
+Used by target_impact.py (reentry-target: prints values for the reentry.py defaults) and
+by reentry-mc --target (retargets one batch without editing defaults).
 """
 from __future__ import annotations
 
@@ -15,8 +15,8 @@ from dataclasses import replace
 import numpy as np
 from scipy.optimize import least_squares
 
-from geo import R_EARTH
-from reentry import Params, simulate
+from reentry_mc.geo import R_EARTH
+from reentry_mc.reentry import Params, simulate
 
 POINT_NEMO_LAT_DEG = -48.8767
 POINT_NEMO_LON_DEG = -123.3933

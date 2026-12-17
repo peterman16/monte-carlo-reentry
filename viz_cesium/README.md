@@ -1,7 +1,7 @@
 # viz_cesium: CesiumJS animation of the breakup sweep
 
 An optional, self-contained web page for a website or a talk. It imports the
-simulation, but nothing outside this folder imports it. It doesn't need
+`reentry_mc` package, but nothing outside this folder imports it. It doesn't need
 `viz_plotly/` either: the scenario constants are copied on purpose.
 
 Two synced views of one reentry:
@@ -106,4 +106,4 @@ the line is a moving average, since one time has few flights.
 
 ## Remove
 
-Delete this folder. Nothing else refers to it.
+Delete this folder and its entry in `testpaths` in `pyproject.toml`.

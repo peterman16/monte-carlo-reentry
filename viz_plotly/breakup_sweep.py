@@ -34,20 +34,19 @@ import numpy as np
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))  # the project root
-from breakup import (  # noqa: E402
+from reentry_mc.breakup import (
     POPULATION_PATH,
     assess_debris_risk,
     ellipse_outline_lat_lon,
     run_sweep,
     sweep_times,
 )
-from debris import debris_from_runs, run_breakup_batch  # noqa: E402
-from geo import along_cross_from_ls, ls_offsets  # noqa: E402
-from monte_carlo import Ellipse, containment_ellipse  # noqa: E402
-from population import PopulationGrid, load_gpw_asc  # noqa: E402
-from reentry import Params, Result, simulate  # noqa: E402
-from targeting import MISS_TOLERANCE, target_params  # noqa: E402
+from reentry_mc.debris import debris_from_runs, run_breakup_batch
+from reentry_mc.geo import along_cross_from_ls, ls_offsets
+from reentry_mc.monte_carlo import Ellipse, containment_ellipse
+from reentry_mc.population import PopulationGrid, load_gpw_asc
+from reentry_mc.reentry import Params, Result, simulate
+from reentry_mc.targeting import MISS_TOLERANCE, target_params
 
 OUT_PATH = Path(__file__).resolve().parent / "out" / "breakup_sweep.html"
 TARGET_DEG = (32.0, -74.5)  # Atlantic, 690 km east of St. Augustine, Florida, 370 km from Cape Hatteras

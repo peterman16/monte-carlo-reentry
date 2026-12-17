@@ -16,8 +16,8 @@ arglat_burn, then coast + reentry until the vehicle reaches the ground.
 Names follow gnc-conventions v1.1 (docs/gnc-conventions/CONVENTIONS.md).
 
 Run:
-    python reentry.py           nominal case: print results and plot
-    python reentry.py --check   no-drag sanity check of gravity and the state layout in f()
+    reentry-flight           nominal case: print results and plot
+    reentry-flight --check   no-drag sanity check of gravity and the state layout in f()
 """
 from __future__ import annotations
 
@@ -30,9 +30,9 @@ import numpy as np
 from astropy.time import Time
 from scipy.integrate import solve_ivp
 
-import reentry_kernel
-from adapters.earth_orientation import C_EN_at, earth_orientation, t_tt_from_time
-from geo import R_EARTH, break_at_antimeridian, plot_coastlines
+from reentry_mc import reentry_kernel
+from reentry_mc.adapters.earth_orientation import C_EN_at, earth_orientation, t_tt_from_time
+from reentry_mc.geo import R_EARTH, break_at_antimeridian, plot_coastlines
 
 MU = 3.986004418e14  # Earth gravitational parameter [m^3/s^2]
 G0 = 9.80665  # standard gravity, for reporting decelerations in g0 [m/s^2]
@@ -60,7 +60,7 @@ class Params:
     dt_burn_offset: float = 0.0  # burn timing error: burn happens this long after epoch_burn [s]
     altitude: float = 400e3  # initial circular orbit altitude [m]
     i: float = math.radians(51.6)  # orbit inclination to N's equator [rad]
-    # raan and arglat_burn are solved by tools/target_impact.py so the nominal
+    # raan and arglat_burn are solved by target_impact.py (reentry-target) so the nominal
     # impact lands at Point Nemo (48.8767 S, 123.3933 W) for the default epoch_burn.
     raan: float = math.radians(71.399900)  # right ascension of ascending node, in N [rad]
     arglat_burn: float = math.radians(91.037075)  # argument of latitude at the nominal burn [rad]
